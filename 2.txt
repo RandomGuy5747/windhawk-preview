@@ -1,0 +1,1156 @@
+static bool AreClientAnimationsEnabled() {
+    BOOL enabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
+        return enabled != FALSE;
+    }
+    return true;
+}
+
+static float SmoothStep(float x) {
+    x = std::clamp(x, 0.0f, 1.0f);
+    return x * x * (3.0f - 2.0f * x);
+}
+
+static float EaseOutExp(float x) {
+    x = std::clamp(x, 0.0f, 1.0f);
+    return (x >= 0.9999f) ? 1.0f : (1.0f - std::pow(2.0f, -10.0f * x));
+}
+
+static float EaseOutCubic(float x) {
+    x = std::clamp(x, 0.0f, 1.0f);
+    const float inv = 1.0f - x;
+    return 1.0f - inv * inv * inv;
+}
+
+static float LerpF(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+static BYTE ClampByte(float v) {
+    const int iv = static_cast<int>(std::lround(std::clamp(v, 0.0f, 255.0f)));
+    return static_cast<BYTE>(iv);
+}
+
+class CGettingStartedView final
+    : public IShellView3,
+      public IFolderView2,
+      public IBrowserFrameOptions,
+      public IPersistIDList,
+      public IObjectWithSite,
+      public IExplorerPaneVisibility,
+      public IFrameLayoutDefinition,
+      public IServiceProvider {
+    static constexpr UINT_PTR kTimerAnim = 101;
+    static constexpr UINT_PTR kTimerFrameCheck = 102;
+    static constexpr UINT_PTR kSubclassIdHost = 0x47534831u;     // 'GSH1'
+    static constexpr UINT_PTR kSubclassIdFrame = 0x47534631u;    // 'GSF1'
+    static constexpr UINT_PTR kSubclassIdDuiView = 0x47534431u;  // 'GSD1'
+    static constexpr UINT_PTR kSubclassIdSibling = 0x47535331u;  // 'GSS1'
+    static constexpr UINT kWmDpiChangedAfterParent = 0x02E3u;
+
+    std::atomic<ULONG> m_ref{1};
+    IShellFolder2* m_folder = nullptr;
+    IShellBrowser* m_browser = nullptr;
+    IUnknown* m_site = nullptr;
+    FOLDERSETTINGS m_folderSettings{FVM_TILE, FWF_NOHEADERINALLVIEWS};
+    UINT m_uiState = SVUIA_DEACTIVATE;
+    HWND m_hwnd = nullptr;
+    HWND m_hwndTooltip = nullptr;
+
+    UINT m_dpi = 96;
+    HFONT m_fontTitle = nullptr;
+    HFONT m_fontBody = nullptr;
+    HFONT m_fontAction = nullptr;
+    HFONT m_fontTile = nullptr;
+    HFONT m_fontSection = nullptr;
+
+    DibAsset m_bmpBanner;     // legacy Win7 resource cache (not used by the Vista rendering path)
+    std::unique_ptr<Gdiplus::Bitmap> m_vistaBanner;
+    std::unique_ptr<Gdiplus::Bitmap> m_profileTopFrame;
+    std::unique_ptr<Gdiplus::Bitmap> m_profileAvatar;
+    std::unique_ptr<Gdiplus::Bitmap> m_profileAvatarFrame;
+
+    // Embedded exact Windows Vista SP1 oobefldr.dll UI bitmaps (base64 PNGs -> instant offline + smooth alpha)
+    std::unique_ptr<Gdiplus::Bitmap> m_bmpGreenArrow;  // Exact BMP 101 (17x18 Win7 glossy green arrow)
+    std::unique_ptr<Gdiplus::Bitmap> m_bmpBtnHot;      // Exact BMP 105 (17x26 9-slice glass hover pill)
+    std::unique_ptr<Gdiplus::Bitmap> m_bmpBtnPress;    // Exact BMP 106 (17x26 9-slice pressed pill)
+    std::unique_ptr<Gdiplus::Bitmap> m_bmpBtnFocus;    // Exact BMP 107 (13x13 9-slice focus ring)
+
+    std::vector<TaskItem> m_tasks;
+    int m_selectedIndex = -1;  // -1 = unselected (Win7 defaulttask state: Task 0 preview + no tile selected)
+    int m_hoverTileIndex = -1;
+    bool m_hoverActionBtn = false;
+    bool m_pressActionBtn = false;
+    bool m_focusActionBtn = false;
+    bool m_trackingMouse = false;
+    int m_scrollY = 0;
+    int m_maxScrollY = 0;
+    int m_cols = 3;
+
+    RECT m_rcHero{};
+    RECT m_rcActionBtn{};
+    RECT m_rcGroupOne{};
+    RECT m_rcGroupTwo{};
+    int m_heroTitleBottom = 46;
+    int m_tooltipTileIndex = -1;
+
+    // Seamless DirectUI host frame integration (eliminates DirectUI::HWNDHost::ApplySinkRegion
+    // clipping and NavPane / Command Bar anomalies on Open-Shell / Start Menu launches & maximize)
+    bool m_inFrameSnap = false;
+    bool m_destroying = false;
+    bool m_loggedFrameGeom = false;
+    bool m_frameCheckPending = false;
+    bool m_addedFrameClipChildren = false;
+    bool m_addedHostClipSiblings = false;
+    int m_frameCheckCount = 0;
+    HWND m_subclassedHost = nullptr;
+    HWND m_subclassedFrame = nullptr;
+    HWND m_subclassedDuiView = nullptr;
+    std::vector<HWND> m_hiddenSiblings;
+
+    // 120Hz QPC-driven hero animation state (original Win7 UIFILE/3 transitions retained;
+    // action button & tile states change instantaneously with zero fade, matching Win7)
+    LARGE_INTEGER m_qpcFreq{};
+    LARGE_INTEGER m_lastTick{};
+    bool m_animTimerRunning = false;
+
+    // Hero crossfade & icon motion (UIFILE/3: fadeIn alpha|s|fast, previewPic rectangle|exp|veryfast, picAway)
+    HeroLayer m_heroBgLayer;
+    HeroLayer m_heroOldTextLayer;
+    HeroLayer m_heroNewTextLayer;
+    bool m_heroOldValid = false;
+    bool m_heroTransitionActive = false;
+    int m_prevTaskIndex = -1;
+    float m_transElapsed = 0.0f;
+    float m_transDuration = 0.27f;
+
+    Gdiplus::RectF m_picAwayStart{};
+    Gdiplus::RectF m_picInStart{};
+    Gdiplus::RectF m_picCurrentRect{};
+
+    // Welcome watermark animation (UIFILE/3: alpha|s|slow|delayshort)
+    float m_welcomeAlpha = 0.0f;
+    float m_welcomeDelay = 0.11f;
+    float m_welcomeTarget = 1.0f;
+
+    // Returns the task shown in the hero banner: selected tile, or Task 0 (defaulttask) when unselected.
+    int HeroTaskIndex() const {
+        if (m_tasks.empty()) return -1;
+        if (m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(m_tasks.size())) {
+            return m_selectedIndex;
+        }
+        return 0;
+    }
+
+    // The Vista "View computer details" tile is the defaulttask itself:
+    // selecting it must show exactly the same hero content as no selection.
+    bool IsDefaultHeroState() const {
+        if (m_selectedIndex < 0 || m_selectedIndex >= static_cast<int>(m_tasks.size())) {
+            return true;
+        }
+        const TaskItem& selected = m_tasks[static_cast<size_t>(m_selectedIndex)];
+        return selected.spec && selected.spec->kind == TaskKind::ViewComputerDetails;
+    }
+
+    int S(int px) const { return MulDiv(px, static_cast<int>(m_dpi), 96); }
+    Gdiplus::REAL Sf(float px) const {
+        return static_cast<Gdiplus::REAL>(px) * static_cast<Gdiplus::REAL>(m_dpi) / 96.0f;
+    }
+
+    UINT QueryWindowDpi(HWND hwnd) const {
+        using GetDpiForWindow_t = UINT(WINAPI*)(HWND);
+        static GetDpiForWindow_t pGetDpi = []() -> GetDpiForWindow_t {
+            HMODULE u = GetModuleHandleW(L"user32.dll");
+            return u ? reinterpret_cast<GetDpiForWindow_t>(
+                           reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForWindow")))
+                     : nullptr;
+        }();
+        if (pGetDpi && hwnd) {
+            const UINT d = pGetDpi(hwnd);
+            if (d >= 72 && d <= 480) return d;
+        }
+        HDC hdc = GetDC(hwnd);
+        const UINT d = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSY)) : 96u;
+        if (hdc) ReleaseDC(hwnd, hdc);
+        return (d >= 72 && d <= 480) ? d : 96u;
+    }
+
+    void DestroyFonts() {
+        auto del = [](HFONT& f) {
+            if (f) {
+                DeleteObject(f);
+                f = nullptr;
+            }
+        };
+        del(m_fontTitle);
+        del(m_fontBody);
+        del(m_fontAction);
+        del(m_fontTile);
+        del(m_fontSection);
+    }
+
+    void RecreateFonts() {
+        DestroyFonts();
+        auto make = [&](int px) -> HFONT {
+            return CreateFontW(-S(px), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        };
+        // Exact Win7 oobefldr.dll UIFILE/3 typography (CaptionFont = 9pt = 12px at 96 DPI):
+        // Title: CaptionFont;178% (~21px), Body/Tiles: CaptionFont;100% (12px),
+        // Action commandText: CaptionFont;133% (16px)
+        m_fontTitle  = make(21);
+        m_fontBody   = make(12);
+        m_fontAction = make(16);
+        m_fontTile   = make(12);
+        m_fontSection = CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+
+    void DestroyHeroLayers() {
+        m_heroBgLayer.Reset();
+        m_heroOldTextLayer.Reset();
+        m_heroNewTextLayer.Reset();
+        m_heroOldValid = false;
+    }
+
+    static std::unique_ptr<Gdiplus::Font> CreateWatermarkFont(Gdiplus::REAL pxSize) {
+        static constexpr const wchar_t* kFaces[] = {L"Segoe UI", L"Arial", L"Tahoma", L"DejaVu Sans"};
+        for (const wchar_t* face : kFaces) {
+            Gdiplus::FontFamily fam(face);
+            if (fam.GetLastStatus() == Gdiplus::Ok && fam.IsAvailable()) {
+                auto f = std::make_unique<Gdiplus::Font>(&fam, pxSize, Gdiplus::FontStyleRegular,
+                                                         Gdiplus::UnitPixel);
+                if (f && f->GetLastStatus() == Gdiplus::Ok) return f;
+            }
+        }
+        if (const Gdiplus::FontFamily* generic = Gdiplus::FontFamily::GenericSansSerif()) {
+            if (generic->GetLastStatus() == Gdiplus::Ok) {
+                auto f = std::make_unique<Gdiplus::Font>(generic, pxSize, Gdiplus::FontStyleRegular,
+                                                         Gdiplus::UnitPixel);
+                if (f && f->GetLastStatus() == Gdiplus::Ok) return f;
+            }
+        }
+        Gdiplus::InstalledFontCollection ifc;
+        const INT cnt = ifc.GetFamilyCount();
+        if (cnt > 0) {
+            std::vector<Gdiplus::FontFamily> fams(static_cast<size_t>(cnt));
+            INT found = 0;
+            if (ifc.GetFamilies(cnt, fams.data(), &found) == Gdiplus::Ok && found > 0) {
+                auto f = std::make_unique<Gdiplus::Font>(&fams[0], pxSize, Gdiplus::FontStyleRegular,
+                                                         Gdiplus::UnitPixel);
+                if (f && f->GetLastStatus() == Gdiplus::Ok) return f;
+            }
+        }
+        return nullptr;
+    }
+
+    void ClearOobeBitmaps() {
+        m_bmpBanner.Reset();
+    }
+
+    void ReloadOobeBitmaps() {
+        ClearOobeBitmaps();
+        HMODULE hRes = g_hOobeRes.load(std::memory_order_acquire);
+        if (hRes) {
+            LoadOobeBitmap(hRes, 102, m_bmpBanner);
+        }
+    }
+
+    std::unique_ptr<Gdiplus::Bitmap> LoadCurrentAccountPicture() const {
+        wchar_t appData[MAX_PATH]{};
+        const DWORD appDataChars = ExpandEnvironmentStringsW(
+            L"%APPDATA%\\Microsoft\\Windows\\AccountPictures", appData, static_cast<DWORD>(ARRAYSIZE(appData)));
+        FILETIME newest{};
+        std::wstring newestPath;
+        if (appDataChars > 0 && appDataChars < static_cast<DWORD>(ARRAYSIZE(appData))) {
+            std::wstring pattern = appData;
+            if (!pattern.empty() && pattern.back() != L'\\') pattern += L'\\';
+            pattern += L"*";
+
+            WIN32_FIND_DATAW fd{};
+            HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
+            if (find != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    const wchar_t* ext = wcsrchr(fd.cFileName, L'.');
+                    if (!ext || (_wcsicmp(ext, L".png") != 0 && _wcsicmp(ext, L".jpg") != 0 &&
+                                 _wcsicmp(ext, L".jpeg") != 0 && _wcsicmp(ext, L".bmp") != 0)) continue;
+                    if (CompareFileTime(&fd.ftLastWriteTime, &newest) >= 0) {
+                        newest = fd.ftLastWriteTime;
+                        newestPath = std::wstring(appData) + L"\\" + fd.cFileName;
+                    }
+                } while (FindNextFileW(find, &fd));
+                FindClose(find);
+            }
+        }
+        if (newestPath.empty()) {
+            // Vista/Windows 10 also keep the default account picture in ProgramData.
+            const wchar_t* candidates[] = {
+                L"%ProgramData%\\Microsoft\\User Account Pictures\\user.bmp",
+                L"%ProgramData%\\Microsoft\\User Account Pictures\\user.png",
+                L"%ProgramData%\\Microsoft\\User Account Pictures\\user.jpg",
+            };
+            for (const wchar_t* candidate : candidates) {
+                wchar_t path[MAX_PATH]{};
+                const DWORD n = ExpandEnvironmentStringsW(candidate, path, static_cast<DWORD>(ARRAYSIZE(path)));
+                if (n > 0 && n < static_cast<DWORD>(ARRAYSIZE(path)) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+                    newestPath = path;
+                    break;
+                }
+            }
+        }
+        if (newestPath.empty()) return nullptr;
+
+        std::unique_ptr<Gdiplus::Bitmap> source(Gdiplus::Bitmap::FromFile(newestPath.c_str(), FALSE));
+        if (!source || source->GetLastStatus() != Gdiplus::Ok ||
+            source->GetWidth() == 0 || source->GetHeight() == 0) return nullptr;
+        auto copy = std::make_unique<Gdiplus::Bitmap>(static_cast<INT>(source->GetWidth()),
+                                                       static_cast<INT>(source->GetHeight()),
+                                                       PixelFormat32bppARGB);
+        if (!copy || copy->GetLastStatus() != Gdiplus::Ok) return nullptr;
+        Gdiplus::Graphics gr(copy.get());
+        gr.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+        gr.DrawImage(source.get(), 0, 0, static_cast<INT>(source->GetWidth()),
+                     static_cast<INT>(source->GetHeight()));
+        return copy;
+    }
+
+void EnsureStaticBitmaps() {
+    if (!m_vistaBanner) m_vistaBanner = DecodePngBitmap(kVistaMainBannerPngB64);
+    if (!m_profileTopFrame) m_profileTopFrame = DecodePngBitmap(kVistaProfileTopFramePngB64);
+    if (!m_profileAvatar) m_profileAvatar = LoadCurrentAccountPicture();
+    if (!m_profileAvatarFrame) m_profileAvatarFrame = DecodePngBitmap(kVistaProfileAvatarFramePngB64);
+
+    // Keep the original mod's exact 9-slice Aero action-button assets.
+    if (!m_bmpGreenArrow) m_bmpGreenArrow = DecodePngBitmap(kGreenArrowPngB64);
+    if (!m_bmpBtnHot)     m_bmpBtnHot     = DecodePngBitmap(kBtnHotPngB64);
+    if (!m_bmpBtnPress)   m_bmpBtnPress   = DecodePngBitmap(kBtnPressPngB64);
+    if (!m_bmpBtnFocus)   m_bmpBtnFocus   = DecodePngBitmap(kBtnFocusPngB64);
+}
+
+
+void RebuildTasks() {
+    const bool hadSelection = (m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(m_tasks.size()));
+    const TaskKind prevKind = hadSelection
+                                  ? m_tasks[static_cast<size_t>(m_selectedIndex)].spec->kind
+                                  : TaskKind::ViewComputerDetails;
+    m_tasks.clear();
+
+    for (const TaskSpec& sp : kAllTaskSpecs) {
+        TaskItem item;
+        item.spec = &sp;
+        item.name = VistaText(sp.name);
+        item.destTitle = VistaText(sp.destTitle);
+        item.infoTip = VistaText(sp.infoTip);
+        item.startText = VistaText(sp.startText);
+        item.title = VistaText(sp.title);
+        for (size_t i = 0; i < sp.bulletCount; ++i) {
+            item.bullets.emplace_back(VistaText(sp.bullets[i].text),
+                                      sp.bullets[i].hasBullet);
+        }
+        // Hero PNGs use native 256x256 32-bit ICO frames; tile PNGs use native 48x48
+        // 32-bit frames. View computer details deliberately uses the full 256px source
+        // for its tile too, because its 48px legacy frame is visibly over-simplified.
+        item.iconBmp = DecodePngBitmap(sp.embedPngB64);
+        if (sp.kind == TaskKind::ViewComputerDetails) {
+            item.tileIconBmp = DecodePngBitmap(sp.embedPngB64);
+        } else if (sp.embedTilePngB64) {
+            item.tileIconBmp = DecodePngBitmap(sp.embedTilePngB64);
+        }
+        m_tasks.push_back(std::move(item));
+    }
+
+    m_selectedIndex = -1;
+    if (hadSelection) {
+        for (size_t i = 0; i < m_tasks.size(); ++i) {
+            if (m_tasks[i].spec->kind == prevKind) {
+                m_selectedIndex = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    m_hoverTileIndex = -1;
+    m_tooltipTileIndex = -1;
+}
+
+
+    void EnsureAnimTimer() {
+        if (!m_hwnd || !IsWindow(m_hwnd)) return;
+        if (!m_animTimerRunning) {
+            QueryPerformanceCounter(&m_lastTick);
+            SetTimer(m_hwnd, kTimerAnim, 8, nullptr);  // ~120 Hz ultra-fluid QPC cadence
+            m_animTimerRunning = true;
+        }
+    }
+
+    void StopAnimTimer() {
+        if (m_animTimerRunning && m_hwnd && IsWindow(m_hwnd)) {
+            KillTimer(m_hwnd, kTimerAnim);
+        }
+        m_animTimerRunning = false;
+    }
+
+Gdiplus::RectF TargetHeroIconRect() const {
+    const int idx = HeroTaskIndex();
+    int native = 128;
+    if (idx >= 0 && idx < static_cast<int>(m_tasks.size())) {
+        const auto& icon = m_tasks[static_cast<size_t>(idx)].iconBmp;
+        if (icon) native = static_cast<int>(std::min(icon->GetWidth(), icon->GetHeight()));
+    }
+    const int size = native >= 192 ? 128 : (native >= 96 ? 96 : (native >= 64 ? 64 : 48));
+    const float inset = (128.0f - static_cast<float>(size)) * 0.5f;
+    return Gdiplus::RectF(Sf(16.0f + inset), Sf(48.0f + inset), Sf(static_cast<float>(size)),
+                          Sf(static_cast<float>(size)));
+}
+
+
+    void StartEntranceAnimation() {
+        const Gdiplus::RectF dst = TargetHeroIconRect();
+        m_prevTaskIndex = -1;
+        m_heroOldValid = false;
+        m_welcomeTarget = IsDefaultHeroState() ? 1.0f : 0.0f;
+
+        if (!AreClientAnimationsEnabled()) {
+            m_heroTransitionActive = false;
+            m_transElapsed = m_transDuration;
+            m_picCurrentRect = dst;
+            m_welcomeAlpha = m_welcomeTarget;
+            m_welcomeDelay = 0.0f;
+            return;
+        }
+
+        // Exact Win7 UIFILE/3 opening animation:
+        // fadeIn (alpha|s|fast), previewPic (rectangle|exp|veryfast), welcome (alpha|s|slow|delayshort)
+        m_heroTransitionActive = true;
+        m_transElapsed = 0.0f;
+        m_transDuration = 0.28f;
+        m_picInStart = Gdiplus::RectF(dst.X + Sf(10.0f), dst.Y + Sf(10.0f),
+                                      dst.Width * 0.86f, dst.Height * 0.86f);
+        m_picCurrentRect = m_picInStart;
+        m_welcomeAlpha = 0.0f;
+        m_welcomeDelay = 0.11f;
+        EnsureAnimTimer();
+    }
+
+    void FinishAnimationsImmediately() {
+        m_heroTransitionActive = false;
+        m_heroOldValid = false;
+        m_prevTaskIndex = -1;
+        m_transElapsed = m_transDuration;
+        m_picCurrentRect = TargetHeroIconRect();
+        m_welcomeTarget = IsDefaultHeroState() ? 1.0f : 0.0f;
+        m_welcomeAlpha = m_welcomeTarget;
+        m_welcomeDelay = 0.0f;
+        StopAnimTimer();
+        if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    void StepAnimations() {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        float dt = 0.016f;
+        if (m_qpcFreq.QuadPart > 0 && m_lastTick.QuadPart > 0) {
+            dt = static_cast<float>(now.QuadPart - m_lastTick.QuadPart) /
+                 static_cast<float>(m_qpcFreq.QuadPart);
+        }
+        m_lastTick = now;
+        dt = std::clamp(dt, 0.001f, 0.050f);
+
+        bool active = false;
+
+        // 1. Hero crossfade & icon exp-glide (UIFILE/3 fadeIn + previewPic + picAway)
+        if (m_heroTransitionActive) {
+            m_transElapsed += dt;
+            if (m_transElapsed >= m_transDuration) {
+                m_transElapsed = m_transDuration;
+                m_heroTransitionActive = false;
+                m_heroOldValid = false;
+                m_prevTaskIndex = -1;
+                m_picCurrentRect = TargetHeroIconRect();
+            } else {
+                const float rawT = std::clamp(m_transElapsed / m_transDuration, 0.0f, 1.0f);
+                const float picT = EaseOutExp(std::clamp(rawT / 0.85f, 0.0f, 1.0f));
+                const Gdiplus::RectF dst = TargetHeroIconRect();
+                m_picCurrentRect = Gdiplus::RectF(
+                    LerpF(m_picInStart.X, dst.X, picT),
+                    LerpF(m_picInStart.Y, dst.Y, picT),
+                    LerpF(m_picInStart.Width, dst.Width, picT),
+                    LerpF(m_picInStart.Height, dst.Height, picT));
+                active = true;
+            }
+        } else {
+            m_picCurrentRect = TargetHeroIconRect();
+        }
+
+        // 2. Welcome watermark slow S-curve fade (UIFILE/3 alpha|s|slow|delayshort)
+        m_welcomeTarget = IsDefaultHeroState() ? 1.0f : 0.0f;
+        if (m_welcomeTarget > m_welcomeAlpha) {
+            if (m_welcomeDelay > 0.0f) {
+                m_welcomeDelay = std::max(0.0f, m_welcomeDelay - dt);
+                active = true;
+            } else {
+                m_welcomeAlpha = std::min(1.0f, m_welcomeAlpha + dt / 0.52f);
+                if (m_welcomeAlpha < 0.999f) active = true;
+                else m_welcomeAlpha = 1.0f;
+            }
+        } else if (m_welcomeTarget < m_welcomeAlpha) {
+            m_welcomeDelay = 0.0f;
+            m_welcomeAlpha = std::max(0.0f, m_welcomeAlpha - dt / 0.20f);
+            if (m_welcomeAlpha > 0.001f) active = true;
+            else m_welcomeAlpha = 0.0f;
+        }
+
+        if (!active) StopAnimTimer();
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    }
+
+    // Removes any clipping region installed by DirectUI::HWNDHost::ApplySinkRegion on CtrlNotifySink.
+    static bool ClearHostWindowRegion(HWND hwnd) {
+        if (!hwnd || !IsWindow(hwnd)) return false;
+        RECT rcRgn{};
+        if (GetWindowRgnBox(hwnd, &rcRgn) == ERROR) return false;
+        if (SetWindowRgn_Orig) {
+            SetWindowRgn_Orig(hwnd, nullptr, TRUE);
+        } else {
+            SetWindowRgn(hwnd, nullptr, TRUE);
+        }
+        return true;
+    }
+
+    HWND OuterFrameHwnd() const {
+        if (m_subclassedDuiView && IsWindow(m_subclassedDuiView)) return m_subclassedDuiView;
+        if (m_subclassedFrame && IsWindow(m_subclassedFrame)) return m_subclassedFrame;
+        return nullptr;
+    }
+
+    void ArmFrameCheckTimer() {
+        if (m_destroying || !m_hwnd || !IsWindow(m_hwnd)) return;
+        m_frameCheckCount = 0;
+        SetTimer(m_hwnd, kTimerFrameCheck, 80, nullptr);
+    }
+
+    void PostDeferredFrameCheck() {
+        if (m_destroying || m_frameCheckPending || !m_hwnd || !IsWindow(m_hwnd)) return;
+        m_frameCheckPending = true;
+        if (!PostMessageW(m_hwnd, WM_GS_CHECK_FRAME, 0, 0)) {
+            m_frameCheckPending = false;
+        }
+    }
+
+    struct ComRefGuard {
+        CGettingStartedView* ptr = nullptr;
+        explicit ComRefGuard(CGettingStartedView* p) : ptr(p) {
+            if (ptr) ptr->AddRef();
+        }
+        ~ComRefGuard() {
+            if (ptr) ptr->Release();
+        }
+        ComRefGuard(const ComRefGuard&) = delete;
+        ComRefGuard& operator=(const ComRefGuard&) = delete;
+    };
+
+    // Keeps stray sibling panes (such as ProperTreeHost NavPane / "Computer" / Preview /
+    // Details CtrlNotifySink) strictly hidden while Getting Started is active & visible,
+    // even if DirectUI tries to re-show them on deferred layout passes.
+    static LRESULT CALLBACK HiddenSiblingSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                                      UINT_PTR, DWORD_PTR dwRefData) {
+        auto* self = reinterpret_cast<CGettingStartedView*>(dwRefData);
+        if (!self) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, HiddenSiblingSubclassProc, kSubclassIdSibling);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        ComRefGuard guard(self);
+        if (self->m_destroying || !IsViewStyleVisible(self->m_hwnd)) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, HiddenSiblingSubclassProc, kSubclassIdSibling);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        try {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, HiddenSiblingSubclassProc, kSubclassIdSibling);
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_WINDOWPOSCHANGING) {
+                auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+                if (wp) {
+                    wp->flags &= ~SWP_SHOWWINDOW;
+                    wp->flags |= SWP_HIDEWINDOW;
+                }
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_SHOWWINDOW && wParam == TRUE) {
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+        } catch (...) {
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    static LRESULT CALLBACK HostSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                             UINT_PTR, DWORD_PTR dwRefData) {
+        auto* self = reinterpret_cast<CGettingStartedView*>(dwRefData);
+        if (!self) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, HostSubclassProc, kSubclassIdHost);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        ComRefGuard guard(self);
+        if (self->m_destroying) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, HostSubclassProc, kSubclassIdHost);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        try {
+            if (msg == WM_NCDESTROY) {
+                self->DetachFrameSubclasses();
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_WINDOWPOSCHANGING && !self->m_inFrameSnap &&
+                IsViewStyleVisible(self->m_hwnd)) {
+                auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+                HWND outer = self->OuterFrameHwnd();
+                if (wp && outer && (wp->flags & SWP_HIDEWINDOW) == 0) {
+                    RECT rcFrame{};
+                    GetClientRect(outer, &rcFrame);
+                    const int frameW = static_cast<int>(rcFrame.right - rcFrame.left);
+                    const int frameH = static_cast<int>(rcFrame.bottom - rcFrame.top);
+                    if (frameW > 0 && frameH > 0) {
+                        wp->x = 0;
+                        wp->y = 0;
+                        wp->cx = frameW;
+                        wp->cy = frameH;
+                        wp->hwndInsertAfter = HWND_TOP;
+                        wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                    }
+                }
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if ((msg == WM_WINDOWPOSCHANGED || msg == WM_SIZE || msg == WM_SHOWWINDOW) &&
+                !self->m_inFrameSnap && self->m_hwnd && IsWindow(self->m_hwnd)) {
+                const LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+                if (!self->m_destroying && !self->m_inFrameSnap) {
+                    self->EnsureCleanFrameBounds();
+                    self->PostDeferredFrameCheck();
+                }
+                return lr;
+            }
+        } catch (...) {
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    static LRESULT CALLBACK FrameSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                              UINT_PTR, DWORD_PTR dwRefData) {
+        auto* self = reinterpret_cast<CGettingStartedView*>(dwRefData);
+        if (!self) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, FrameSubclassProc, kSubclassIdFrame);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        ComRefGuard guard(self);
+        if (self->m_destroying) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, FrameSubclassProc, kSubclassIdFrame);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        try {
+            if (msg == WM_NCDESTROY) {
+                self->DetachFrameSubclasses();
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_STYLECHANGING && wParam == static_cast<WPARAM>(GWL_STYLE) &&
+                IsViewStyleVisible(self->m_hwnd)) {
+                auto* ss = reinterpret_cast<STYLESTRUCT*>(lParam);
+                if (ss) ss->styleNew |= WS_CLIPCHILDREN;
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_ERASEBKGND && IsViewStyleVisible(self->m_hwnd)) {
+                if (!self->m_inFrameSnap) self->EnsureCleanFrameBounds();
+                return 1;
+            }
+            if (msg == WM_PAINT && IsViewStyleVisible(self->m_hwnd)) {
+                if (!self->m_inFrameSnap) {
+                    RECT rcRgn{};
+                    if ((self->m_subclassedHost && GetWindowRgnBox(self->m_subclassedHost, &rcRgn) != ERROR) ||
+                        GetWindowRgnBox(self->m_hwnd, &rcRgn) != ERROR) {
+                        self->EnsureCleanFrameBounds();
+                    } else if (self->m_subclassedHost && IsWindow(self->m_subclassedHost)) {
+                        RECT rcFrame{}, rcHost{};
+                        GetClientRect(hwnd, &rcFrame);
+                        GetWindowRect(self->m_subclassedHost, &rcHost);
+                        MapWindowPoints(HWND_DESKTOP, hwnd, reinterpret_cast<LPPOINT>(&rcHost), 2);
+                        if (rcHost.left != 0 || rcHost.top != 0 ||
+                            rcHost.right != rcFrame.right || rcHost.bottom != rcFrame.bottom) {
+                            self->EnsureCleanFrameBounds();
+                        }
+                    }
+                }
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_WINDOWPOSCHANGING && !self->m_inFrameSnap &&
+                self->m_subclassedDuiView && IsWindow(self->m_subclassedDuiView) &&
+                hwnd != self->m_subclassedDuiView && IsViewStyleVisible(self->m_hwnd)) {
+                auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+                if (wp && (wp->flags & SWP_HIDEWINDOW) == 0) {
+                    RECT rcOuter{};
+                    GetClientRect(self->m_subclassedDuiView, &rcOuter);
+                    const int w = static_cast<int>(rcOuter.right - rcOuter.left);
+                    const int h = static_cast<int>(rcOuter.bottom - rcOuter.top);
+                    if (w > 0 && h > 0) {
+                        wp->x = 0;
+                        wp->y = 0;
+                        wp->cx = w;
+                        wp->cy = h;
+                        wp->hwndInsertAfter = HWND_TOP;
+                        wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                    }
+                }
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED ||
+                msg == WM_DISPLAYCHANGE || msg == kWmDpiChangedAfterParent) {
+                const LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+                if (!self->m_destroying && !self->m_inFrameSnap &&
+                    self->m_hwnd && IsWindow(self->m_hwnd)) {
+                    self->EnsureCleanFrameBounds();
+                    self->PostDeferredFrameCheck();
+                    self->ArmFrameCheckTimer();
+                }
+                return lr;
+            }
+        } catch (...) {
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    static LRESULT CALLBACK DuiViewSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                                UINT_PTR, DWORD_PTR dwRefData) {
+        auto* self = reinterpret_cast<CGettingStartedView*>(dwRefData);
+        if (!self) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, DuiViewSubclassProc, kSubclassIdDuiView);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        ComRefGuard guard(self);
+        if (self->m_destroying) {
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, DuiViewSubclassProc, kSubclassIdDuiView);
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        try {
+            if (msg == WM_NCDESTROY) {
+                self->DetachFrameSubclasses();
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            if (msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED ||
+                msg == WM_DISPLAYCHANGE || msg == kWmDpiChangedAfterParent) {
+                const LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+                if (!self->m_destroying && !self->m_inFrameSnap &&
+                    self->m_hwnd && IsWindow(self->m_hwnd)) {
+                    self->EnsureCleanFrameBounds();
+                    self->PostDeferredFrameCheck();
+                    self->ArmFrameCheckTimer();
+                }
+                return lr;
+            }
+        } catch (...) {
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    void AttachFrameSubclasses(HWND hwndHost, HWND hwndFrame, HWND hwndDuiView) {
+        if (m_destroying) return;
+        if (hwndHost && hwndHost != m_hwnd && hwndHost != m_subclassedHost && IsWindow(hwndHost)) {
+            if (m_subclassedHost && IsWindow(m_subclassedHost)) {
+                RemoveWindowSubclass(m_subclassedHost, HostSubclassProc, kSubclassIdHost);
+            }
+            if (SetWindowSubclass(hwndHost, HostSubclassProc, kSubclassIdHost,
+                                  reinterpret_cast<DWORD_PTR>(this))) {
+                m_subclassedHost = hwndHost;
+            }
+        }
+        if (hwndFrame && hwndFrame != m_hwnd && hwndFrame != m_subclassedFrame && IsWindow(hwndFrame)) {
+            if (m_subclassedFrame && IsWindow(m_subclassedFrame)) {
+                RemoveWindowSubclass(m_subclassedFrame, FrameSubclassProc, kSubclassIdFrame);
+            }
+            if (SetWindowSubclass(hwndFrame, FrameSubclassProc, kSubclassIdFrame,
+                                  reinterpret_cast<DWORD_PTR>(this))) {
+                m_subclassedFrame = hwndFrame;
+            }
+        }
+        if (hwndDuiView && hwndDuiView != m_hwnd && hwndDuiView != hwndFrame &&
+            hwndDuiView != m_subclassedDuiView && IsWindow(hwndDuiView)) {
+            if (m_subclassedDuiView && IsWindow(m_subclassedDuiView)) {
+                RemoveWindowSubclass(m_subclassedDuiView, DuiViewSubclassProc, kSubclassIdDuiView);
+            }
+            if (SetWindowSubclass(hwndDuiView, DuiViewSubclassProc, kSubclassIdDuiView,
+                                  reinterpret_cast<DWORD_PTR>(this))) {
+                m_subclassedDuiView = hwndDuiView;
+            }
+        }
+    }
+
+    void HideAndLockSiblingsIn(HWND container, HWND keepA, HWND keepB, bool& hidAny) {
+        if (!container || !IsWindow(container)) return;
+        for (HWND sib = ::GetWindow(container, GW_CHILD); sib; sib = ::GetWindow(sib, GW_HWNDNEXT)) {
+            if (sib == keepA || sib == keepB || sib == m_hwnd) continue;
+            // Never hide Explorer's top Address Bar / ReBar / WorkerW bands if they share a parent.
+            wchar_t clsSib[64]{};
+            GetClassNameW(sib, clsSib, ARRAYSIZE(clsSib));
+            if (_wcsicmp(clsSib, L"WorkerW") == 0 ||
+                _wcsicmp(clsSib, L"ReBarWindow32") == 0 ||
+                _wcsicmp(clsSib, L"TravelBand") == 0 ||
+                _wcsicmp(clsSib, L"Address Band Root") == 0 ||
+                _wcsicmp(clsSib, L"UniversalSearchBand") == 0 ||
+                _wcsicmp(clsSib, L"msctls_statusbar32") == 0) {
+                continue;
+            }
+            const bool tracked = std::find(m_hiddenSiblings.begin(), m_hiddenSiblings.end(), sib) !=
+                                 m_hiddenSiblings.end();
+            if (IsWindowVisible(sib) || !tracked) {
+                if (!tracked && IsWindowVisible(sib)) {
+                    m_hiddenSiblings.push_back(sib);
+                    SetWindowSubclass(sib, HiddenSiblingSubclassProc, kSubclassIdSibling,
+                                      reinterpret_cast<DWORD_PTR>(this));
+                }
+                if (IsWindowVisible(sib)) {
+                    ShowWindow(sib, SW_HIDE);
+                    hidAny = true;
+                }
+            }
+        }
+    }
+
+    void DetachFrameSubclasses() {
+        if (m_hwnd) UnregisterProtectedFrame(m_hwnd);
+
+        HWND host = m_subclassedHost;
+        HWND frame = m_subclassedFrame;
+        HWND duiView = m_subclassedDuiView;
+        m_subclassedHost = nullptr;
+        m_subclassedFrame = nullptr;
+        m_subclassedDuiView = nullptr;
+
+        // Unhook hidden siblings FIRST, then restore their visibility cleanly.
+        std::vector<HWND> sibs = std::move(m_hiddenSiblings);
+        m_hiddenSiblings.clear();
+        for (HWND sib : sibs) {
+            if (sib && IsWindow(sib)) {
+                RemoveWindowSubclass(sib, HiddenSiblingSubclassProc, kSubclassIdSibling);
+                ShowWindow(sib, SW_SHOWNOACTIVATE);
+            }
+        }
+
+        if (host && IsWindow(host)) {
+            RemoveWindowSubclass(host, HostSubclassProc, kSubclassIdHost);
+            if (m_addedHostClipSiblings) {
+                const LONG_PTR st = GetWindowLongPtrW(host, GWL_STYLE);
+                SetWindowLongPtrW(host, GWL_STYLE, st & ~WS_CLIPSIBLINGS);
+            }
+        }
+        m_addedHostClipSiblings = false;
+
+        if (frame && IsWindow(frame)) {
+            RemoveWindowSubclass(frame, FrameSubclassProc, kSubclassIdFrame);
+            if (m_addedFrameClipChildren) {
+                const LONG_PTR st = GetWindowLongPtrW(frame, GWL_STYLE);
+                SetWindowLongPtrW(frame, GWL_STYLE, st & ~WS_CLIPCHILDREN);
+            }
+            InvalidateRect(frame, nullptr, TRUE);
+        }
+        m_addedFrameClipChildren = false;
+
+        if (duiView && IsWindow(duiView)) {
+            RemoveWindowSubclass(duiView, DuiViewSubclassProc, kSubclassIdDuiView);
+            InvalidateRect(duiView, nullptr, TRUE);
+        }
+    }
+
+    // Multi-layer seamless full-client frame snap:
+    //  1) Hooks user32!SetWindowRgn so DirectUI::HWNDHost::ApplySinkRegion can never
+    //     re-install a stale NavPane/CommandBar clipping region on CtrlNotifySink or m_hwnd.
+    //  2) Walks m_hwnd -> CtrlNotifySink -> DirectUIHWND -> DUIViewWndClassName, snapping
+    //     the entire chain to the full DirectUI client rect at HWND_TOP.
+    //  3) Hides and subclasses stray sibling panes (ProperTreeHost NavPane / Preview /
+    //     Details) so they cannot re-show themselves while Getting Started is open, and
+    //     restores everything cleanly in DetachFrameSubclasses() on navigation away.
+    void EnsureCleanFrameBounds() {
+        if (m_destroying || m_inFrameSnap || !m_hwnd || !IsWindow(m_hwnd)) return;
+        if (!IsViewStyleVisible(m_hwnd)) return;
+
+        HWND hwndParent = GetParent(m_hwnd);
+        if (!hwndParent || !IsWindow(hwndParent)) return;
+
+        wchar_t clsParent[64]{};
+        GetClassNameW(hwndParent, clsParent, ARRAYSIZE(clsParent));
+
+        HWND hwndHost = nullptr;
+        HWND hwndFrame = nullptr;
+        HWND hwndDuiView = nullptr;
+        wchar_t clsGrand[64]{};
+        bool isDirectUiHosted = false;
+
+        if (_wcsicmp(clsParent, L"CtrlNotifySink") == 0) {
+            HWND hwndGrand = GetParent(hwndParent);
+            if (hwndGrand && IsWindow(hwndGrand)) {
+                GetClassNameW(hwndGrand, clsGrand, ARRAYSIZE(clsGrand));
+                if (_wcsicmp(clsGrand, L"DirectUIHWND") == 0 ||
+                    _wcsicmp(clsGrand, L"DUIViewWndClassName") == 0 ||
+                    _wcsicmp(clsGrand, L"ShellTabWindowClass") == 0) {
+                    hwndHost = hwndParent;
+                    hwndFrame = hwndGrand;
+                    isDirectUiHosted = true;
+                }
+            }
+        } else if (_wcsicmp(clsParent, L"DirectUIHWND") == 0 ||
+                   _wcsicmp(clsParent, L"DUIViewWndClassName") == 0) {
+            hwndHost = m_hwnd;
+            hwndFrame = hwndParent;
+            isDirectUiHosted = true;
+        } else if (_wcsicmp(clsParent, L"ShellTabWindowClass") == 0) {
+            hwndHost = m_hwnd;
+            hwndFrame = hwndParent;
+        }
+
+        if (!hwndHost || !hwndFrame) return;
+
+        if (isDirectUiHosted && _wcsicmp(clsGrand, L"DirectUIHWND") == 0) {
+            HWND hwndGreat = GetParent(hwndFrame);
+            if (hwndGreat && IsWindow(hwndGreat)) {
+                wchar_t clsGreat[64]{};
+                GetClassNameW(hwndGreat, clsGreat, ARRAYSIZE(clsGreat));
+                if (_wcsicmp(clsGreat, L"DUIViewWndClassName") == 0) {
+                    hwndDuiView = hwndGreat;
+                }
+            }
+        }
+
+        HWND hwndOuter = hwndDuiView ? hwndDuiView : hwndFrame;
+        RECT rcOuter{};
+        GetClientRect(hwndOuter, &rcOuter);
+        const int frameW = static_cast<int>(rcOuter.right - rcOuter.left);
+        const int frameH = static_cast<int>(rcOuter.bottom - rcOuter.top);
+        if (frameW <= 0 || frameH <= 0) return;
+
+        RegisterProtectedFrame(m_hwnd, hwndHost, hwndFrame, hwndDuiView);
+
+        if (isDirectUiHosted) {
+            AttachFrameSubclasses(hwndHost, hwndFrame, hwndDuiView);
+        }
+
+        bool needsFrameSnap = false;
+        if (hwndDuiView && hwndFrame != hwndDuiView) {
+            RECT rcDirectUi{};
+            GetWindowRect(hwndFrame, &rcDirectUi);
+            MapWindowPoints(HWND_DESKTOP, hwndDuiView, reinterpret_cast<LPPOINT>(&rcDirectUi), 2);
+            needsFrameSnap = (rcDirectUi.left != 0 || rcDirectUi.top != 0 ||
+                              rcDirectUi.right != frameW || rcDirectUi.bottom != frameH);
+        }
+
+        RECT rcHost{};
+        GetWindowRect(hwndHost, &rcHost);
+        MapWindowPoints(HWND_DESKTOP, hwndFrame, reinterpret_cast<LPPOINT>(&rcHost), 2);
+
+        RECT rcView{};
+        GetClientRect(m_hwnd, &rcView);
+        const int viewW = static_cast<int>(rcView.right - rcView.left);
+        const int viewH = static_cast<int>(rcView.bottom - rcView.top);
+
+        RECT rcRgnCheck{};
+        const bool hadHostRgn = (GetWindowRgnBox(hwndHost, &rcRgnCheck) != ERROR);
+        const bool hadViewRgn = (hwndHost != m_hwnd) && (GetWindowRgnBox(m_hwnd, &rcRgnCheck) != ERROR);
+        const bool hadFrameRgn = (GetWindowRgnBox(hwndFrame, &rcRgnCheck) != ERROR);
+
+        bool hidAnySibling = false;
+        const bool needsHostSnap = (rcHost.left != 0 || rcHost.top != 0 ||
+                                    rcHost.right != frameW || rcHost.bottom != frameH);
+        const bool needsViewSnap = (viewW != frameW || viewH != frameH);
+
+        m_inFrameSnap = true;
+        if (isDirectUiHosted) {
+            const LONG_PTR frameStyle = GetWindowLongPtrW(hwndFrame, GWL_STYLE);
+            if ((frameStyle & WS_CLIPCHILDREN) == 0) {
+                SetWindowLongPtrW(hwndFrame, GWL_STYLE, frameStyle | WS_CLIPCHILDREN);
+                m_addedFrameClipChildren = true;
+            }
+            HideAndLockSiblingsIn(hwndFrame, hwndHost, m_hwnd, hidAnySibling);
+            if (hwndDuiView) {
+                HideAndLockSiblingsIn(hwndDuiView, hwndFrame, hwndHost, hidAnySibling);
+            }
+        }
+
+        bool clearedRgn = false;
+        if (hadFrameRgn) clearedRgn |= ClearHostWindowRegion(hwndFrame);
+        if (hadHostRgn) clearedRgn |= ClearHostWindowRegion(hwndHost);
+        if (hadViewRgn) clearedRgn |= ClearHostWindowRegion(m_hwnd);
+
+        if (needsFrameSnap || needsHostSnap || needsViewSnap || clearedRgn || hidAnySibling) {
+            if (needsFrameSnap && hwndDuiView) {
+                SetWindowPos(hwndFrame, HWND_TOP, 0, 0, frameW, frameH, SWP_NOACTIVATE);
+                clearedRgn |= ClearHostWindowRegion(hwndFrame);
+            }
+            const LONG_PTR hostStyle = GetWindowLongPtrW(hwndHost, GWL_STYLE);
+            if ((hostStyle & WS_CLIPSIBLINGS) == 0) {
+                SetWindowLongPtrW(hwndHost, GWL_STYLE, hostStyle | WS_CLIPSIBLINGS);
+                if (hwndHost != m_hwnd) m_addedHostClipSiblings = true;
+            }
+            SetWindowPos(hwndHost, HWND_TOP, 0, 0, frameW, frameH, SWP_NOACTIVATE);
+            clearedRgn |= ClearHostWindowRegion(hwndHost);
+            if (hwndHost != m_hwnd) {
+                SetWindowPos(m_hwnd, HWND_TOP, 0, 0, frameW, frameH, SWP_NOACTIVATE);
+                clearedRgn |= ClearHostWindowRegion(m_hwnd);
+            }
+            DestroyHeroLayers();
+            UpdateLayout();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        m_inFrameSnap = false;
+
+        if (!m_loggedFrameGeom) {
+            m_loggedFrameGeom = true;
+            Wh_Log(L"Frame geom: parent='%s' grand='%s' duiView=%d host=(%ld,%ld,%ld,%ld) frame=(%dx%d) rgnCleared=%d hiddenSibs=%zu sub=%d",
+                   clsParent, clsGrand, hwndDuiView ? 1 : 0,
+                   rcHost.left, rcHost.top, rcHost.right, rcHost.bottom,
+                   frameW, frameH, clearedRgn ? 1 : 0, m_hiddenSiblings.size(),
+                   (m_subclassedHost || m_subclassedFrame || m_subclassedDuiView) ? 1 : 0);
+        }
+    }
+
+    SIZE MeasureActionButton(HDC hdc, const std::wstring& text) const {
+        HGDIOBJ old = m_fontAction ? SelectObject(hdc, m_fontAction) : nullptr;
+        RECT mr{0, 0, 0, 0};
+        DrawTextW(hdc, text.c_str(), -1, &mr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        if (old) SelectObject(hdc, old);
+        // UIFILE/3 commandButton: padding="rect(4rp,4rp,5rp,5rp)", commandGlyph 17x18 + 5rp gap
+        const int arrowW = S(17);
+        const int gap = S(5);
+        const int totalW = S(6) + arrowW + gap + static_cast<int>(mr.right - mr.left) + S(8);
+        const int totalH = std::max<int>(S(28), static_cast<int>(mr.bottom - mr.top) + S(10));
+        return {totalW, totalH};
+    }
+
+    int MeasureHeroTitleHeight(HDC hdc, const std::wstring& title, int maxW) const {
+        if (!hdc || title.empty() || maxW <= 0) return S(28);
+        HGDIOBJ old = m_fontTitle ? SelectObject(hdc, m_fontTitle) : nullptr;
+        RECT mr{0, 0, maxW, S(64)};
+        DrawTextW(hdc, title.c_str(), -1, &mr, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+        if (old) SelectObject(hdc, old);
+        return std::clamp(static_cast<int>(mr.bottom - mr.top), S(24), S(56));
+    }
+
+void UpdateLayout() {
+    if (!m_hwnd) return;
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    const int cw = std::max<int>(1, static_cast<int>(rc.right - rc.left));
+    const int ch = std::max<int>(1, static_cast<int>(rc.bottom - rc.top));
+
+    const int heroH = S(196);
+    const int profileBarH = S(40);
+    m_rcHero = {0, 0, cw, heroH};
+    m_rcActionBtn = {};
+    m_heroTitleBottom = profileBarH + S(44);
+
+    const bool hasSelection = (m_selectedIndex >= 0 &&
+                               m_selectedIndex < static_cast<int>(m_tasks.size()));
+    const int heroIdx = HeroTaskIndex();
+    if (heroIdx >= 0 && heroIdx < static_cast<int>(m_tasks.size())) {
+        const TaskItem& hero = m_tasks[static_cast<size_t>(heroIdx)];
+        const bool defaultOverview = !hasSelection ||
+            (hero.spec && hero.spec->kind == TaskKind::ViewComputerDetails);
+        const std::wstring title = defaultOverview ? L"Windows Vista\u2122 Ultimate" : hero.title;
+        const std::wstring action = defaultOverview ? VistaText(L"Show more details") : hero.startText;
+        int titleH = defaultOverview ? S(16) : S(28);
+        SIZE actionSize{S(190), S(28)};
+        HDC hdc = GetDC(m_hwnd);
+        if (hdc) {
+            if (!defaultOverview) {
+                const int titleMaxW = std::max<int>(S(160), cw - S(158) - S(16));
+                titleH = MeasureHeroTitleHeight(hdc, title, titleMaxW);
+            }
+            actionSize = MeasureActionButton(hdc, action);
+            ReleaseDC(m_hwnd, hdc);
+        }
+        m_heroTitleBottom = profileBarH + S(16) + titleH;
+
+        const int btnW = std::min<int>(std::max<int>(S(100), actionSize.cx),
+                                       std::max<int>(S(100), cw - S(180)));
+        const int btnH = std::max<int>(S(28), actionSize.cy);
+        const int btnRight = cw - S(6);
+        const int btnLeft = std::max<int>(S(168), btnRight - btnW);
+        const int btnTop = defaultOverview ? profileBarH + S(7) : heroH - btnH - S(8);
+        m_rcActionBtn = {btnLeft, btnTop, btnRight, btnTop + btnH};
+    }
+
+    // Vista's two groups use the same Explorer tile hit-test and Aero selection renderer as the original mod.
+    const int innerX = S(8);
+    const int innerW = std::max<int>(S(160), cw - S(16));
+    const int colGap = S(4);
+    const int minTileW = S(216);
+    const int cols = std::clamp((innerW + colGap) / std::max<int>(1, minTileW + colGap), 1, 6);
+    m_cols = cols;
+    const int naturalTileW = (innerW - colGap * (cols - 1)) / cols;
+    const int tileW = (cols >= 2)
+                          ? std::clamp(naturalTileW, minTileW, S(278))
+                          : std::max<int>(S(180), naturalTileW);
+
+    const int tileH = S(48);
+    const int rowGap = S(2);
+    const int groupHeaderH = S(20);
+    const int firstCount = std::min<int>(13, static_cast<int>(m_tasks.size()));
+    const int secondCount = std::max<int>(0, static_cast<int>(m_tasks.size()) - firstCount);
+    const int rowsOne = (firstCount + cols - 1) / cols;
+    const int rowsTwo = (secondCount + cols - 1) / cols;
+
+    const int groupOneTop = heroH + S(4);
+    const int tasksOneTop = groupOneTop + groupHeaderH;
+    const int groupTwoTop = tasksOneTop + rowsOne * (tileH + rowGap) + S(6);
+    const int tasksTwoTop = groupTwoTop + groupHeaderH;
+    const int contentBottom = tasksTwoTop + rowsTwo * (tileH + rowGap) + S(10);
+    const int contentH = std::max<int>(0, contentBottom - heroH);
+    const int viewportH = std::max<int>(1, ch - heroH);
+    m_maxScrollY = std::max<int>(0, contentH - viewportH);
+    m_scrollY = std::clamp(m_scrollY, 0, m_maxScrollY);
+
+    m_rcGroupOne = {innerX, groupOneTop - m_scrollY, innerX + innerW,
+                    groupOneTop + groupHeaderH - m_scrollY};
+    m_rcGroupTwo = secondCount > 0
+                       ? RECT{innerX, groupTwoTop - m_scrollY, innerX + innerW,
+                              groupTwoTop + groupHeaderH - m_scrollY}
+                       : RECT{};
+
+    for (int i = 0; i < static_cast<int>(m_tasks.size()); ++i) {
+        const bool second = i >= firstCount;
+        const int local = second ? i - firstCount : i;
+        const int col = local % cols;
+        const int row = local / cols;
+        const int x = innerX + col * (tileW + colGap);
+        const int y = (second ? tasksTwoTop : tasksOneTop) + row * (tileH + rowGap) - m_scrollY;
+        m_tasks[static_cast<size_t>(i)].tileRect = {x, y, x + tileW, y + tileH};
+    }
+
+    // Preserve the original native Explorer scrollbar behavior and page sizing.
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = std::max<int>(0, contentH - 1);
+    si.nPage = static_cast<UINT>(viewportH);
+    si.nPos = m_scrollY;
+    SetScrollInfo(m_hwnd, SB_VERT, &si, TRUE);
+    ShowScrollBar(m_hwnd, SB_VERT, m_maxScrollY > 0);
+}

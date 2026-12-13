@@ -1,0 +1,1792 @@
+    // Renders a pixel-exact Windows Vista Aero Explorer::ListView (LVP_LISTITEM) rounded 1px hairline
+    // frame: guaranteed 1 physical pixel edges with smooth closed 2px Aero corners and zero doubling.
+    static void DrawWin7TileFrame(Gdiplus::Graphics& gr, const RECT& r,
+                                  const Gdiplus::Color& topFill, const Gdiplus::Color& botFill,
+                                  const Gdiplus::Color& borderCol, BYTE sheenAlpha,
+                                  bool highContrast, bool hcSelected) {
+        using namespace Gdiplus;
+        const int x = static_cast<int>(r.left);
+        const int y = static_cast<int>(r.top);
+        const int w = static_cast<int>(r.right - r.left);
+        const int h = static_cast<int>(r.bottom - r.top);
+        if (w < 6 || h < 6) return;
+
+        gr.SetPixelOffsetMode(PixelOffsetModeDefault);
+        gr.SetSmoothingMode(SmoothingModeNone);
+
+        // 1. Interior fill strictly inside the 1px hairline border
+        const Rect innerRc(x + 1, y + 1, w - 2, h - 2);
+        if (highContrast) {
+            if (hcSelected) {
+                SolidBrush sb(FromColorRef(GetSysColor(COLOR_HIGHLIGHT)));
+                gr.FillRectangle(&sb, innerRc);
+            }
+        } else {
+            LinearGradientBrush fillBrush(
+                Point(x, y + 1), Point(x, y + h - 1), topFill, botFill);
+            gr.FillRectangle(&fillBrush, innerRc);
+
+            // 2. Crisp 1px inner Aero glass highlight inset 1px inside the border
+            Pen sheenPen(Color(sheenAlpha, 255, 255, 255), 1.0f);
+            gr.DrawLine(&sheenPen, x + 2, y + 1, x + w - 3, y + 1);
+            gr.DrawLine(&sheenPen, x + 2, y + h - 2, x + w - 3, y + h - 2);
+            gr.DrawLine(&sheenPen, x + 1, y + 2, x + 1, y + h - 3);
+            gr.DrawLine(&sheenPen, x + w - 2, y + 2, x + w - 2, y + h - 3);
+        }
+
+        // 3. Exact 1px outer hairline border + smooth closed 2px Win7 rounded corners
+        const Color bCol = highContrast ? FromColorRef(GetSysColor(COLOR_HIGHLIGHT)) : borderCol;
+        Pen edgePen(bCol, 1.0f);
+        // 4 straight 1px edges inset by 2px at corners
+        gr.DrawLine(&edgePen, x + 2, y, x + w - 3, y);
+        gr.DrawLine(&edgePen, x + 2, y + h - 1, x + w - 3, y + h - 1);
+        gr.DrawLine(&edgePen, x, y + 2, x, y + h - 3);
+        gr.DrawLine(&edgePen, x + w - 1, y + 2, x + w - 1, y + h - 3);
+
+        // 4 inner-diagonal corner pixels (closes the rounded corner seamlessly)
+        SolidBrush cornerBrush(bCol);
+        gr.FillRectangle(&cornerBrush, x + 1, y + 1, 1, 1);
+        gr.FillRectangle(&cornerBrush, x + w - 2, y + 1, 1, 1);
+        gr.FillRectangle(&cornerBrush, x + 1, y + h - 2, 1, 1);
+        gr.FillRectangle(&cornerBrush, x + w - 2, y + h - 2, 1, 1);
+
+        // Soft anti-aliased outer shoulder ticks (exact aero.msstyles LVP_LISTITEM corner curve)
+        if (!highContrast) {
+            const BYTE softA = static_cast<BYTE>((static_cast<unsigned>(bCol.GetA()) * 95u) / 255u);
+            SolidBrush softBrush(Color(softA, bCol.GetR(), bCol.GetG(), bCol.GetB()));
+            gr.FillRectangle(&softBrush, x + 1, y, 1, 1);
+            gr.FillRectangle(&softBrush, x, y + 1, 1, 1);
+            gr.FillRectangle(&softBrush, x + w - 2, y, 1, 1);
+            gr.FillRectangle(&softBrush, x + w - 1, y + 1, 1, 1);
+            gr.FillRectangle(&softBrush, x + 1, y + h - 1, 1, 1);
+            gr.FillRectangle(&softBrush, x, y + h - 2, 1, 1);
+            gr.FillRectangle(&softBrush, x + w - 2, y + h - 1, 1, 1);
+            gr.FillRectangle(&softBrush, x + w - 1, y + h - 2, 1, 1);
+        }
+    }
+
+    static Gdiplus::Color FromColorRef(COLORREF c, BYTE a = 255) {
+        return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
+    }
+
+    // Draws a Gdiplus::Bitmap as a crisp 9-slice with smooth global opacity (0..1)
+    static void DrawNineSliceGdip(Gdiplus::Graphics& gr, Gdiplus::Bitmap* bmp, const RECT& rc,
+                                  int borderSrc, int borderDst, float alpha) {
+        if (!bmp || alpha <= 0.005f) return;
+        const int dw = rc.right - rc.left;
+        const int dh = rc.bottom - rc.top;
+        const int swTotal = static_cast<int>(bmp->GetWidth());
+        const int shTotal = static_cast<int>(bmp->GetHeight());
+        if (dw <= 0 || dh <= 0 || swTotal <= 0 || shTotal <= 0) return;
+
+        const int bs = std::min({borderSrc, swTotal / 2, shTotal / 2});
+        const int bd = std::min({borderDst, dw / 2, dh / 2});
+        const int sx[3] = {0, bs, swTotal - bs};
+        const int sy[3] = {0, bs, shTotal - bs};
+        const int sw[3] = {bs, swTotal - bs * 2, bs};
+        const int sh[3] = {bs, shTotal - bs * 2, bs};
+        const int dx[3] = {rc.left, rc.left + bd, rc.right - bd};
+        const int dy[3] = {rc.top, rc.top + bd, rc.bottom - bd};
+        const int dwA[3] = {bd, dw - bd * 2, bd};
+        const int dhA[3] = {bd, dh - bd * 2, bd};
+
+        Gdiplus::ImageAttributes ia;
+        Gdiplus::ColorMatrix cm = {{
+            {1.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+            {0.0f, 1.0f, 0.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f, std::clamp(alpha, 0.0f, 1.0f), 0.0f},
+            {0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+        }};
+        ia.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
+
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                if (sw[c] > 0 && sh[r] > 0 && dwA[c] > 0 && dhA[r] > 0) {
+                    const Gdiplus::Rect dst(dx[c], dy[r], dwA[c], dhA[r]);
+                    gr.DrawImage(bmp, dst, sx[c], sy[r], sw[c], sh[r], Gdiplus::UnitPixel, &ia);
+                }
+            }
+        }
+    }
+
+    // Draws an image with smooth opacity and optional hover brightness lift
+    static void DrawBitmapAlpha(Gdiplus::Graphics& gr, Gdiplus::Bitmap* bmp,
+                                const Gdiplus::RectF& dst, float alpha, float brightLift = 0.0f) {
+        if (!bmp || alpha <= 0.004f || dst.Width <= 0.5f || dst.Height <= 0.5f) return;
+        const float a = std::clamp(alpha, 0.0f, 1.0f);
+        if (a >= 0.996f && brightLift <= 0.004f) {
+            gr.DrawImage(bmp, dst);
+            return;
+        }
+        Gdiplus::ImageAttributes ia;
+        const float gain = 1.0f + brightLift * 0.14f;
+        const float bias = brightLift * 0.06f;
+        Gdiplus::ColorMatrix cm = {{
+            {gain, 0.0f, 0.0f, 0.0f, 0.0f},
+            {0.0f, gain, 0.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, gain, 0.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f, a,    0.0f},
+            {bias, bias, bias, 0.0f, 1.0f},
+        }};
+        ia.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
+        gr.DrawImage(bmp, dst, 0.0f, 0.0f,
+                     static_cast<Gdiplus::REAL>(bmp->GetWidth()),
+                     static_cast<Gdiplus::REAL>(bmp->GetHeight()),
+                     Gdiplus::UnitPixel, &ia);
+    }
+
+    // Renders static hero backdrop ONLY (BMP 102 or 5-stop Aero fallback gradient)
+void RenderHeroBackdrop(HDC dst, int cw, int heroH, bool hc, bool haveGdip) {
+    RECT all{0, 0, cw, heroH};
+    if (hc) {
+        FillRect(dst, &all, GetSysColorBrush(COLOR_HIGHLIGHT));
+        return;
+    }
+
+    if (m_vistaBanner && haveGdip) {
+        Gdiplus::Graphics gr(dst);
+        gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        gr.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+        gr.DrawImage(m_vistaBanner.get(), Gdiplus::Rect(0, 0, cw, heroH),
+                     0, 0, static_cast<INT>(m_vistaBanner->GetWidth()),
+                     static_cast<INT>(m_vistaBanner->GetHeight()), Gdiplus::UnitPixel);
+
+        // Dark translucent teal glass: the profile strip should be darker than the
+        // hero banner, while still showing the banner texture through it (never flat black).
+        const int barH = std::min<int>(heroH, S(40));
+        Gdiplus::SolidBrush barTint(Gdiplus::Color(24, 4, 24, 29));
+        gr.FillRectangle(&barTint, 0, 0, cw, barH);
+        // The supplied profile-strip artwork is an alpha overlay. Draw it AFTER the tint
+        // so its subtle Vista glass sheen remains visible instead of being blacked out.
+        if (m_profileTopFrame) {
+            RECT topFrame{0, 0, cw, barH};
+            DrawNineSliceGdip(gr, m_profileTopFrame.get(), topFrame, 4, S(5), 0.42f);
+        }
+        Gdiplus::Pen bottomEdge(Gdiplus::Color(105, 4, 35, 40),
+                                static_cast<Gdiplus::REAL>(std::max(1, S(1))));
+        gr.DrawLine(&bottomEdge, 0, barH - 1, cw, barH - 1);
+
+        // Keep the account photo aligned to the aperture's top-left (8,8) and shrink
+        // only its right/bottom edges to 22x22. Draw and clip the photo inside that
+        // opening, then overlay the original per-pixel-alpha frame.
+        if (m_profileAvatar) {
+            const Gdiplus::RectF avatarAperture(Sf(8.0f), Sf(8.0f), Sf(22.0f), Sf(22.0f));
+            const Gdiplus::GraphicsState avatarState = gr.Save();
+            gr.SetClip(avatarAperture);
+            gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            gr.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            const Gdiplus::REAL sourceW = static_cast<Gdiplus::REAL>(m_profileAvatar->GetWidth());
+            const Gdiplus::REAL sourceH = static_cast<Gdiplus::REAL>(m_profileAvatar->GetHeight());
+            const Gdiplus::REAL sourceSide = std::min(sourceW, sourceH);
+            const Gdiplus::REAL sourceX = (sourceW - sourceSide) * 0.5f;
+            const Gdiplus::REAL sourceY = (sourceH - sourceSide) * 0.5f;
+            gr.DrawImage(m_profileAvatar.get(), avatarAperture, sourceX, sourceY,
+                         sourceSide, sourceSide, Gdiplus::UnitPixel);
+            gr.Restore(avatarState);
+        }
+        if (m_profileAvatarFrame) {
+            Gdiplus::RectF frame(Sf(0.0f), Sf(0.0f), Sf(40.0f), Sf(40.0f));
+            gr.DrawImage(m_profileAvatarFrame.get(), frame);
+        }
+    } else {
+        // Vista-coloured fallback gradient if GDI+ could not create the bitmap layer.
+        TRIVERTEX v[2]{};
+        v[0].x = 0; v[0].y = 0;
+        v[0].Red = 0x1260; v[0].Green = 0x7777; v[0].Blue = 0x7F7F; v[0].Alpha = 0xffff;
+        v[1].x = cw; v[1].y = heroH;
+        v[1].Red = 0x55ff; v[1].Green = 0xaaaa; v[1].Blue = 0x6666; v[1].Alpha = 0xffff;
+        GRADIENT_RECT grc{0, 1};
+        GradientFill(dst, v, 2, &grc, 1, GRADIENT_FILL_RECT_H);
+        RECT top{0, 0, cw, S(40)};
+        HBRUSH tint = CreateSolidBrush(RGB(19, 70, 77));
+        FillRect(dst, &top, tint);
+        DeleteObject(tint);
+    }
+
+    wchar_t userName[256]{};
+    DWORD chars = static_cast<DWORD>(ARRAYSIZE(userName));
+    if (!GetUserNameW(userName, &chars) || !userName[0]) wcscpy_s(userName, VistaText(L"User"));
+    SetBkMode(dst, TRANSPARENT);
+    HGDIOBJ oldFont = m_fontBody ? SelectObject(dst, m_fontBody) : nullptr;
+    RECT userRc{S(43), S(1), cw - S(8), S(39)};
+    RECT shadowRc = userRc;
+    OffsetRect(&shadowRc, 0, S(1));
+    SetTextColor(dst, RGB(4, 33, 38));
+    DrawTextW(dst, userName, -1, &shadowRc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    SetTextColor(dst, RGB(248, 252, 252));
+    DrawTextW(dst, userName, -1, &userRc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    if (oldFont) SelectObject(dst, oldFont);
+}
+
+
+    // Draws UIFILE/3 atom(welcome) watermark: CaptionFont;622%, bottomright, padding(0,0,-9rp,-17rp)
+    void DrawHeroWatermark(Gdiplus::Graphics& gr, int cw, int heroH, bool hc) {
+        using namespace Gdiplus;
+        if (hc || m_welcomeAlpha <= 0.004f) return;
+
+        std::wstring wm = LookupString(CurrentLang(), 50437u);
+        while (!wm.empty() && wm.back() == L' ') wm.pop_back();
+        while (!wm.empty() && wm.front() == L' ') wm.erase(wm.begin());
+        if (wm.empty()) return;
+
+        // UIFILE/3: CaptionFont;622% -> 6.22 * 12px = 74.64px (clamped gracefully on very narrow windows)
+        REAL wmPx = Sf(74.6f);
+        auto font = CreateWatermarkFont(wmPx);
+        if (!font) return;
+
+        // Use GenericTypographic to eliminate GDI+'s ~14px default padding box so the baseline
+        // sits flush at Win7 UIFILE/3's authentic -17rp bottom offset (~heroH - 1.5rp).
+        StringFormat rightFmt(StringFormat::GenericTypographic());
+        rightFmt.SetAlignment(StringAlignmentFar);
+        rightFmt.SetLineAlignment(StringAlignmentNear);
+        rightFmt.SetFormatFlags(rightFmt.GetFormatFlags() | StringFormatFlagsNoWrap |
+                                StringFormatFlagsNoClip);
+
+        RectF measured{};
+        const REAL maxWmW = std::max<REAL>(Sf(180.0f), static_cast<REAL>(cw) - Sf(190.0f));
+        gr.MeasureString(wm.c_str(), -1, font.get(), PointF(0.0f, 0.0f), &rightFmt, &measured);
+        if (measured.Width > maxWmW && measured.Width > 1.0f) {
+            wmPx = std::max<REAL>(Sf(36.0f), wmPx * (maxWmW / measured.Width));
+            font = CreateWatermarkFont(wmPx);
+            if (!font) return;
+        }
+
+        FontFamily fam;
+        REAL ascentPx = wmPx * 1.08f;
+        REAL linePx = wmPx * 1.33f;
+        if (font->GetFamily(&fam) == Ok) {
+            const UINT16 emH = fam.GetEmHeight(FontStyleRegular);
+            const UINT16 asc = fam.GetCellAscent(FontStyleRegular);
+            const UINT16 ls  = fam.GetLineSpacing(FontStyleRegular);
+            if (emH > 0) {
+                ascentPx = wmPx * static_cast<REAL>(asc) / static_cast<REAL>(emH);
+                linePx   = wmPx * static_cast<REAL>(ls) / static_cast<REAL>(emH);
+            }
+        }
+
+        const float easedAlpha = SmoothStep(m_welcomeAlpha);
+        const BYTE a = ClampByte(easedAlpha * 84.0f);  // Crisp Win7 steel-slate translucency
+        SolidBrush brush(Color(a, 162, 220, 202));
+
+        gr.SetClip(Rect(0, 0, cw, heroH));
+        gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        // Align glyph baseline cleanly right near the hero bottom edge (authentic Win7 -17rp offset)
+        const REAL baselineY = static_cast<REAL>(heroH) - Sf(1.5f);
+        const REAL topY = baselineY - ascentPx;
+        const RectF wmRc(Sf(160.0f),
+                         topY,
+                         std::max<REAL>(Sf(80.0f), static_cast<REAL>(cw) - Sf(160.0f) - Sf(2.0f)),
+                         linePx + Sf(8.0f));
+        gr.DrawString(wm.c_str(), -1, font.get(), wmRc, &rightFmt, &brush);
+        gr.ResetClip();
+    }
+
+    // Draws crisp GDI text with subtle Windows Vista Aero fontstyle="shadow" glow
+    static void DrawShadowedTextW(HDC hdc, const std::wstring& text, RECT rc, UINT flags,
+                                  COLORREF fg, bool hc) {
+        if (!hc) {
+            RECT shadowRc = rc;
+            OffsetRect(&shadowRc, 0, 1);
+            SetTextColor(hdc, RGB(232, 242, 252));
+            DrawTextW(hdc, text.c_str(), -1, &shadowRc, flags);
+        }
+        SetTextColor(hdc, fg);
+        DrawTextW(hdc, text.c_str(), -1, &rc, flags);
+    }
+
+    // Renders ONLY the hero foreground text + action button chrome/arrow (no hero icon!)
+    // onto a surface pre-filled with the exact static hero backdrop so AlphaBlend crossfade
+    // preserves 100% subpixel ClearType with zero halos or background brightness shifts.
+    static void DrawVistaShadowText(HDC hdc, const std::wstring& text, RECT rc, UINT flags,
+                                    COLORREF color, bool highContrast) {
+        if (!highContrast) {
+            RECT shadow = rc;
+            OffsetRect(&shadow, 0, 1);
+            SetTextColor(hdc, RGB(8, 42, 47));
+            DrawTextW(hdc, text.c_str(), -1, &shadow, flags);
+        }
+        SetTextColor(hdc, color);
+        DrawTextW(hdc, text.c_str(), -1, &rc, flags);
+    }
+
+    std::wstring QueryComputerSummary() const {
+        wchar_t computerName[256]{};
+        DWORD computerChars = static_cast<DWORD>(ARRAYSIZE(computerName));
+        if (!GetComputerNameW(computerName, &computerChars)) wcscpy_s(computerName, VistaText(L"Computer"));
+
+        std::wstring cpu = VistaText(L"Processor information unavailable");
+        HKEY hCpu = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                          0, KEY_QUERY_VALUE, &hCpu) == ERROR_SUCCESS) {
+            wchar_t name[256]{};
+            DWORD type = 0, bytes = sizeof(name);
+            if (RegQueryValueExW(hCpu, L"ProcessorNameString", nullptr, &type,
+                                 reinterpret_cast<BYTE*>(name), &bytes) == ERROR_SUCCESS && name[0]) cpu = name;
+            RegCloseKey(hCpu);
+        }
+
+        MEMORYSTATUSEX memory{};
+        memory.dwLength = sizeof(memory);
+        wchar_t ram[64]{};
+        wcscpy_s(ram, VistaText(L"Memory information unavailable"));
+        if (GlobalMemoryStatusEx(&memory)) {
+            swprintf_s(ram, ARRAYSIZE(ram), VistaText(L"%.2f GB RAM"),
+                       static_cast<double>(memory.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0));
+        }
+
+        DISPLAY_DEVICEW display{};
+        display.cb = sizeof(display);
+        const wchar_t* gpu = (EnumDisplayDevicesW(nullptr, 0, &display, 0) && display.DeviceString[0])
+                                 ? display.DeviceString : VistaText(L"Display adapter");
+        return cpu + L"\n" + ram + L"\n" + gpu + L"\n" + std::wstring(VistaText(L"Computer Name: ")) + computerName;
+    }
+
+    void DrawHeroTextAndButtonSurface(HDC mem, int taskIdx, int cw, int heroH, bool hc, bool haveGdip) {
+        if (taskIdx < 0 || taskIdx >= static_cast<int>(m_tasks.size())) return;
+        const TaskItem& sel = m_tasks[static_cast<size_t>(taskIdx)];
+        const bool defaultOverview = sel.spec && sel.spec->kind == TaskKind::ViewComputerDetails;
+        const std::wstring titleText = defaultOverview ? L"Windows Vista\u2122 Ultimate" : sel.title;
+        const std::wstring actionText = defaultOverview ? VistaText(L"Show more details") : sel.startText;
+
+        // Compute task-specific layout rects (supports both live current task & snapshot).
+        // In Vista's defaulttask state the OS title is a normal body-sized first line,
+        // not the large title used by selected task previews.
+        const int textLeftTitle = S(158);  // UIFILE/3: 160rp - 2rp padding
+        const int textLeftBody  = S(160);
+        const int textRight     = std::max<int>(S(260), cw - S(16));
+        const int titleTop = S(40 + 16);
+        const int titleMaxW = std::max<int>(S(160), textRight - textLeftTitle);
+        const int titleH = defaultOverview ? S(16) : MeasureHeroTitleHeight(mem, titleText, titleMaxW);
+        const int titleBottom = titleTop + titleH;
+
+        const int curHeroIdx = HeroTaskIndex();
+        RECT btnRc = m_rcActionBtn;
+        if (taskIdx != curHeroIdx) {
+            const SIZE sz = MeasureActionButton(mem, actionText);
+            const int btnW = std::min<int>(std::max<int>(S(100), static_cast<int>(sz.cx)),
+                                           std::max<int>(S(100), cw - S(180)));
+            const int btnH = static_cast<int>(sz.cy);
+            const int btnRight = cw - S(6);
+            const int btnLeft = std::max<int>(S(168), btnRight - btnW);
+            if (defaultOverview) {
+                const int btnTop = std::max<int>(S(42), std::min<int>(heroH - btnH - S(72), titleBottom + S(4)));
+                btnRc = {btnLeft, btnTop, btnRight, btnTop + btnH};
+            } else {
+                const int btnBottom = heroH - S(8);
+                btnRc = {btnLeft, btnBottom - btnH, btnRight, btnBottom};
+            }
+        }
+
+        // 1. Action button 9-slice glass chrome (embedded Win7 oobefldr.dll BMP 105/106/107) + BMP 101 green arrow
+        //    State transitions are instantaneous (no fade), matching authentic Win7 UIFILE/3 commandButton.
+        const bool isLiveBtn = (taskIdx == curHeroIdx);
+        const bool btnHot = isLiveBtn && m_hoverActionBtn;
+        const bool btnPress = isLiveBtn && m_pressActionBtn;
+        const bool btnFocus = isLiveBtn && m_focusActionBtn;
+
+        if (haveGdip && btnRc.right > btnRc.left && btnRc.bottom > btnRc.top) {
+            Gdiplus::Graphics gr(mem);
+            gr.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+            gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            gr.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+            if (hc) {
+                if (btnPress || btnHot || btnFocus) {
+                    Gdiplus::RectF pr(static_cast<Gdiplus::REAL>(btnRc.left),
+                                      static_cast<Gdiplus::REAL>(btnRc.top),
+                                      static_cast<Gdiplus::REAL>(btnRc.right - btnRc.left - 1),
+                                      static_cast<Gdiplus::REAL>(btnRc.bottom - btnRc.top - 1));
+                    Gdiplus::Pen pen(FromColorRef(GetSysColor(COLOR_HIGHLIGHTTEXT)), 1.0f);
+                    gr.DrawRectangle(&pen, pr);
+                }
+            } else {
+                if (btnPress && m_bmpBtnPress) {
+                    DrawNineSliceGdip(gr, m_bmpBtnPress.get(), btnRc, 4, S(4), 1.0f);
+                } else if (btnHot && m_bmpBtnHot) {
+                    DrawNineSliceGdip(gr, m_bmpBtnHot.get(), btnRc, 4, S(4), 1.0f);
+                } else if (btnFocus && m_bmpBtnFocus) {
+                    DrawNineSliceGdip(gr, m_bmpBtnFocus.get(), btnRc, 4, S(4), 1.0f);
+                }
+            }
+
+            // Exact Windows Vista oobefldr.dll BMP 101 green arrow (17x18, padding(0,3rp,0,0), +1px on press)
+            const Gdiplus::REAL shift = btnPress ? 1.0f : 0.0f;
+            const Gdiplus::REAL arrowW = Sf(17.0f);
+            const Gdiplus::REAL arrowH = Sf(18.0f);
+            const Gdiplus::REAL arrowX = static_cast<Gdiplus::REAL>(btnRc.left) + Sf(6.0f) + shift;
+            const Gdiplus::REAL arrowY = static_cast<Gdiplus::REAL>(btnRc.top + btnRc.bottom) * 0.5f -
+                                         arrowH * 0.5f + Sf(1.0f) + shift;
+
+            if (!hc && m_bmpGreenArrow) {
+                DrawBitmapAlpha(gr, m_bmpGreenArrow.get(),
+                                Gdiplus::RectF(arrowX, arrowY, arrowW, arrowH), 1.0f,
+                                btnHot ? 1.0f : 0.0f);
+            } else {
+                Gdiplus::Pen arrPen(hc ? FromColorRef(GetSysColor(COLOR_HIGHLIGHTTEXT))
+                                       : Gdiplus::Color(255, 24, 148, 36), 2.0f);
+                const Gdiplus::REAL midY = arrowY + arrowH * 0.5f;
+                gr.DrawLine(&arrPen, arrowX + 2.0f, midY, arrowX + arrowW - 3.0f, midY);
+                gr.DrawLine(&arrPen, arrowX + arrowW - 8.0f, midY - 5.0f, arrowX + arrowW - 3.0f, midY);
+                gr.DrawLine(&arrPen, arrowX + arrowW - 8.0f, midY + 5.0f, arrowX + arrowW - 3.0f, midY);
+            }
+        }
+
+        // 2. Hero Title (UIFILE/3: full width at top, CaptionFont;178%, fontstyle="shadow")
+        SetBkMode(mem, TRANSPARENT);
+        HGDIOBJ oldFont = (defaultOverview && m_fontBody)
+                              ? SelectObject(mem, m_fontBody)
+                              : (m_fontTitle ? SelectObject(mem, m_fontTitle) : nullptr);
+        const COLORREF titleCol = hc ? GetSysColor(COLOR_HIGHLIGHTTEXT) : RGB(255, 255, 255);
+        RECT rcTitle{textLeftTitle, titleTop, textRight,
+                     std::min<int>(heroH - S(34), titleBottom + S(3))};
+        DrawVistaShadowText(mem, titleText, rcTitle,
+                            defaultOverview ? (DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX)
+                                            : (DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS),
+                            titleCol, hc);
+
+        // 3. Description / bullet columns.
+        if (m_fontBody) SelectObject(mem, m_fontBody);
+        const COLORREF bodyCol = hc ? GetSysColor(COLOR_HIGHLIGHTTEXT) : RGB(250, 253, 255);
+
+        const int bodyTop = titleBottom + S(4);
+        const int bodyRightLimit = (defaultOverview)
+                                       ? std::max<int>(S(260), static_cast<int>(btnRc.left) - S(10))
+                                       : std::max<int>(S(260), cw - S(16));
+        const int bodyBottom = (defaultOverview)
+                                   ? (heroH - S(10))
+                                   : std::max<int>(S(116), static_cast<int>(btnRc.top) - S(4));
+        const int availBodyW = std::max<int>(S(180), bodyRightLimit - textLeftBody);
+        const int colGap = S(26);
+        const bool preferTwoCols = (sel.bullets.size() > 3u) && (availBodyW >= S(526));
+        const int colW = preferTwoCols
+                             ? std::clamp((availBodyW - colGap) / 2, S(250), S(350))
+                             : std::min<int>(availBodyW, std::max<int>(S(250), availBodyW - (defaultOverview ? 0 : S(64))));
+        const int bulletIndent = S(10);
+
+        int curX = textLeftBody;
+        int curY = bodyTop;
+        int colIdx = 0;
+
+        if (defaultOverview) {
+            std::wstring summary = QueryComputerSummary();
+            RECT summaryRc{textLeftBody, bodyTop, std::min<int>(cw - S(16), textLeftBody + S(560)),
+                           heroH - S(8)};
+            DrawVistaShadowText(mem, summary, summaryRc,
+                                DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+                                bodyCol, hc);
+        } else if (!sel.bullets.empty()) {
+            for (const auto& b : sel.bullets) {
+                const int itemX = b.second ? (curX + bulletIndent) : curX;
+                const int itemW = std::max<int>(S(80), colW - (b.second ? bulletIndent : 0));
+                RECT mr{itemX, curY, itemX + itemW, curY + S(96)};
+                DrawTextW(mem, b.first.c_str(), -1, &mr, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+                const int itemH = std::max<int>(S(15), static_cast<int>(mr.bottom - mr.top));
+
+                if (curY + itemH > bodyBottom && colIdx == 0 &&
+                    curX + colW + colGap + S(160) <= bodyRightLimit) {
+                    curX += colW + colGap;
+                    curY = bodyTop;
+                    colIdx = 1;
+                }
+                if (curY >= bodyBottom) break;
+
+                const int drawX = b.second ? (curX + bulletIndent) : curX;
+                const int drawR = std::min<int>(curX + colW, bodyRightLimit);
+                if (b.second) {
+                    RECT dotRc{curX, curY, curX + bulletIndent, curY + S(16)};
+                    DrawVistaShadowText(mem, L"\u2022", dotRc, DT_SINGLELINE | DT_NOPREFIX, bodyCol, hc);
+                }
+                RECT itemRc{drawX, curY, std::max<int>(drawX + S(60), drawR), bodyBottom};
+                DrawVistaShadowText(mem, b.first, itemRc, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+                                    bodyCol, hc);
+                curY += itemH + S(2);
+            }
+        } else if (!sel.infoTip.empty()) {
+            // Some Vista tasks have a descriptive paragraph instead of a bullet list.
+            // Show that text in the preview rather than leaving the body area empty.
+            // Vista keeps descriptive paragraphs in a narrower text column so longer
+            // descriptions flow downwards instead of stretching across the entire hero.
+            const int descriptionRight = std::min<int>(bodyRightLimit, textLeftBody + S(460));
+            RECT descriptionRc{textLeftBody, bodyTop, descriptionRight, bodyBottom};
+            DrawVistaShadowText(mem, sel.infoTip, descriptionRc,
+                                DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+                                bodyCol, hc);
+        }
+
+        // 4. Action Button Text (UIFILE/3 commandText: CaptionFont;133% = 16px Segoe UI)
+        if (btnRc.right > btnRc.left && btnRc.bottom > btnRc.top) {
+            if (m_fontAction) SelectObject(mem, m_fontAction);
+            const COLORREF actCol = hc
+                ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                : (btnHot ? RGB(255, 255, 255) : RGB(248, 252, 252));
+            const int shift = btnPress ? 1 : 0;
+            const int txtX = static_cast<int>(btnRc.left) + S(6) + S(17) + S(5) + shift;
+            RECT txtRc{txtX,
+                       static_cast<int>(btnRc.top) + shift,
+                       std::max<int>(txtX + S(20), static_cast<int>(btnRc.right) - S(4)),
+                       static_cast<int>(btnRc.bottom) + shift};
+            DrawVistaShadowText(mem, actionText, txtRc,
+                              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                              actCol, hc);
+        }
+
+        if (oldFont) SelectObject(mem, oldFont);
+    }
+
+    // Draws outgoing picAway icon + incoming previewPic icon with smooth exp motion & crossfade
+    void DrawHeroIconsGdip(Gdiplus::Graphics& gr) {
+        using namespace Gdiplus;
+        gr.SetSmoothingMode(SmoothingModeHighQuality);
+        gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        gr.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        gr.SetClip(Rect(0, 0, m_rcHero.right, m_rcHero.bottom));
+
+        const int curHeroIdx = HeroTaskIndex();
+        if (m_heroTransitionActive) {
+            const float rawT = std::clamp(m_transElapsed / std::max(0.01f, m_transDuration), 0.0f, 1.0f);
+
+            // Outgoing picAway icon: retreats gently & fades out over first 62% of transition
+            if (m_prevTaskIndex >= 0 && m_prevTaskIndex < static_cast<int>(m_tasks.size())) {
+                const auto& prev = m_tasks[static_cast<size_t>(m_prevTaskIndex)];
+                const float outP = std::clamp(rawT / 0.62f, 0.0f, 1.0f);
+                const float outAlpha = 1.0f - EaseOutCubic(outP);
+                if (prev.iconBmp && outAlpha > 0.004f) {
+                    const float slide = EaseOutCubic(outP);
+                    const float sc = LerpF(1.0f, 0.84f, slide);
+                    const REAL nw = m_picAwayStart.Width * sc;
+                    const REAL nh = m_picAwayStart.Height * sc;
+                    const REAL nx = m_picAwayStart.X + (m_picAwayStart.Width - nw) * 0.5f - Sf(16.0f) * slide;
+                    const REAL ny = m_picAwayStart.Y + (m_picAwayStart.Height - nh) * 0.5f;
+                    DrawBitmapAlpha(gr, prev.iconBmp.get(), RectF(nx, ny, nw, nh), outAlpha);
+                }
+            }
+
+            // Incoming previewPic icon: exponential glide (rectangle|exp|veryfast) + silky fade-in
+            if (curHeroIdx >= 0 && curHeroIdx < static_cast<int>(m_tasks.size())) {
+                const auto& cur = m_tasks[static_cast<size_t>(curHeroIdx)];
+                const float inAlpha = SmoothStep(std::clamp(rawT / 0.72f, 0.0f, 1.0f));
+                if (cur.iconBmp && inAlpha > 0.004f) {
+                    DrawBitmapAlpha(gr, cur.iconBmp.get(), m_picCurrentRect, inAlpha);
+                }
+            }
+        } else if (curHeroIdx >= 0 && curHeroIdx < static_cast<int>(m_tasks.size())) {
+            const auto& cur = m_tasks[static_cast<size_t>(curHeroIdx)];
+            if (cur.iconBmp) {
+                gr.DrawImage(cur.iconBmp.get(), TargetHeroIconRect());
+            }
+        }
+
+        gr.ResetClip();
+    }
+
+    void DrawTaskGridVisualsGdip(Gdiplus::Graphics& gr, int cw, int ch, int heroH, bool hc) {
+        using namespace Gdiplus;
+        const Rect gridClip(0, heroH, cw, std::max<int>(0, ch - heroH));
+        if (gridClip.Height <= 0) return;
+
+        gr.SetClip(gridClip);
+        gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+
+        const int iconSz = S(40);
+        const int count = static_cast<int>(m_tasks.size());
+
+        for (int i = 0; i < count; ++i) {
+            const TaskItem& t = m_tasks[static_cast<size_t>(i)];
+            const RECT& r = t.tileRect;
+            if (r.bottom <= heroH || r.top >= ch) continue;
+
+            const bool isSel = (i == m_selectedIndex);
+            const bool isHot = (i == m_hoverTileIndex);
+
+            if (isSel || isHot) {
+                // Authentic Win7 Explorer::ListView (LVP_LISTITEM) glass fill & exact 1px hairline —
+                // instant state transitions (zero fade) with pixel-accurate closed 2px rounded corners.
+                Color topCol, botCol, borderCol;
+                BYTE sheenAlpha = 145;
+                if (isSel && isHot) {
+                    topCol = Color(255, 224, 240, 254);
+                    botCol = Color(255, 196, 224, 252);
+                    borderCol = Color(220, 125, 162, 206);  // #7DA2CE hairline
+                    sheenAlpha = 160;
+                } else if (isSel) {
+                    topCol = Color(255, 236, 245, 255);
+                    botCol = Color(255, 211, 232, 253);
+                    borderCol = Color(215, 125, 162, 206);  // #7DA2CE hairline
+                    sheenAlpha = 150;
+                } else {
+                    topCol = Color(255, 249, 252, 255);
+                    botCol = Color(255, 235, 245, 255);
+                    borderCol = Color(215, 184, 214, 251);  // #B8D6FB hover hairline
+                    sheenAlpha = 130;
+                }
+                DrawWin7TileFrame(gr, r, topCol, botCol, borderCol, sheenAlpha, hc, isSel);
+            }
+
+            // Use the native 48x48, 32-bit true-color ICO frame, smoothly scaled to 40px for Vista task tiles
+            gr.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+            gr.SetSmoothingMode(SmoothingModeHighQuality);
+            const int ix = r.left + S(6);
+            const int iy = r.top + (static_cast<int>(r.bottom - r.top) - iconSz) / 2;
+            Gdiplus::Bitmap* tileBmp = (t.tileIconBmp && iconSz <= 56)
+                                           ? t.tileIconBmp.get()
+                                           : t.iconBmp.get();
+            if (tileBmp) {
+                gr.DrawImage(tileBmp, ix, iy, iconSz, iconSz);
+            }
+        }
+
+        gr.ResetClip();
+    }
+
+    void DrawTaskGridTextGdi(HDC mem, int cw, int ch, int heroH, bool hc) {
+        if (ch <= heroH) return;
+        const int saved = SaveDC(mem);
+        IntersectClipRect(mem, 0, heroH, cw, ch);
+        SetBkMode(mem, TRANSPARENT);
+        HGDIOBJ oldFont = m_fontTile ? SelectObject(mem, m_fontTile) : nullptr;
+
+        const int iconSz = S(40);
+        const int count = static_cast<int>(m_tasks.size());
+        for (int i = 0; i < count; ++i) {
+            const TaskItem& t = m_tasks[static_cast<size_t>(i)];
+            const RECT& r = t.tileRect;
+            if (r.bottom <= heroH || r.top >= ch) continue;
+
+            const bool isSel = (i == m_selectedIndex);
+            const int tx = r.left + S(6) + iconSz + S(8);
+            const int tr = std::max<int>(tx + S(40), static_cast<int>(r.right) - S(6));
+            const int availH = std::max<int>(S(16), static_cast<int>(r.bottom - r.top) - S(4));
+
+            RECT meas{tx, 0, tr, availH};
+            DrawTextW(mem, t.name.c_str(), -1, &meas, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+            const int textH = std::min<int>(availH, static_cast<int>(meas.bottom - meas.top));
+            const int ty = static_cast<int>(r.top) + (static_cast<int>(r.bottom - r.top) - textH) / 2;
+
+            RECT textRc{tx, ty, tr, std::min<int>(static_cast<int>(r.bottom) - S(2), ty + textH + S(2))};
+            SetTextColor(mem, hc ? GetSysColor(isSel ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT)
+                                 : RGB(15, 24, 38));
+            DrawTextW(mem, t.name.c_str(), -1, &textRc, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+
+        if (oldFont) SelectObject(mem, oldFont);
+        RestoreDC(mem, saved);
+    }
+
+    // Captures current hero text+button layer (on top of static hero backdrop, without icon)
+    // right before switching tasks so outgoing text crossfades seamlessly without ClearType artifacts.
+    void CaptureOutgoingHeroText(int oldTaskIdx) {
+        m_heroOldValid = false;
+        if (!m_hwnd || oldTaskIdx < 0 || oldTaskIdx >= static_cast<int>(m_tasks.size())) return;
+        const int cw = static_cast<int>(m_rcHero.right - m_rcHero.left);
+        const int heroH = static_cast<int>(m_rcHero.bottom - m_rcHero.top);
+        if (cw <= 0 || heroH <= 0) return;
+
+        HDC hdc = GetDC(m_hwnd);
+        if (!hdc) return;
+        const bool hc = IsHighContrastMode();
+        const bool haveGdip = EnsureGdiplusStarted();
+        if (m_heroBgLayer.Ensure(hdc, cw, heroH) && m_heroOldTextLayer.Ensure(hdc, cw, heroH)) {
+            RenderHeroBackdrop(m_heroBgLayer.dc, cw, heroH, hc, haveGdip);
+            BitBlt(m_heroOldTextLayer.dc, 0, 0, cw, heroH, m_heroBgLayer.dc, 0, 0, SRCCOPY);
+            DrawHeroTextAndButtonSurface(m_heroOldTextLayer.dc, oldTaskIdx, cw, heroH, hc, haveGdip);
+            m_heroOldValid = true;
+        }
+        ReleaseDC(m_hwnd, hdc);
+    }
+
+    void DrawVistaSectionHeaders(HDC mem, int cw, int ch, bool hc) {
+        const int count = static_cast<int>(m_tasks.size());
+        const int firstCount = std::min<int>(13, count);
+        const int secondCount = std::max<int>(0, count - firstCount);
+        SetBkMode(mem, TRANSPARENT);
+        HGDIOBJ oldFont = SelectObject(mem, m_fontSection ? m_fontSection : m_fontTile);
+        const COLORREF color = hc ? GetSysColor(COLOR_WINDOWTEXT) : RGB(28, 80, 119);
+
+        auto drawHeading = [&](const RECT& rc, const wchar_t* caption) {
+            if (rc.bottom <= m_rcHero.bottom || rc.top >= ch) return;
+            RECT textRc = rc;
+            SetTextColor(mem, color);
+            DrawTextW(mem, caption, -1, &textRc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            SIZE textSize{};
+            if (GetTextExtentPoint32W(mem, caption, static_cast<int>(wcslen(caption)), &textSize)) {
+                const int y = rc.top + (rc.bottom - rc.top) / 2;
+                HPEN pen = CreatePen(PS_SOLID, 1, hc ? GetSysColor(COLOR_3DSHADOW) : RGB(184, 203, 218));
+                HGDIOBJ oldPen = SelectObject(mem, pen);
+                const int lineX = rc.left + textSize.cx + S(9);
+                if (lineX < cw - S(12)) {
+                    MoveToEx(mem, lineX, y, nullptr);
+                    LineTo(mem, cw - S(10), y);
+                }
+                SelectObject(mem, oldPen);
+                DeleteObject(pen);
+            }
+        };
+        if (firstCount > 0) drawHeading(m_rcGroupOne, VistaText(L"1. Get started with Windows (13)"));
+        if (secondCount > 0) drawHeading(m_rcGroupTwo, VistaText(L"2. Offers from Microsoft (7)"));
+        if (oldFont) SelectObject(mem, oldFont);
+    }
+
+    void Paint(HDC hdcPaint) {
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        const int cw = std::max<int>(1, static_cast<int>(rc.right - rc.left));
+        const int ch = std::max<int>(1, static_cast<int>(rc.bottom - rc.top));
+        const int heroH = m_rcHero.bottom - m_rcHero.top;
+        const bool hc = IsHighContrastMode();
+        const bool haveGdip = EnsureGdiplusStarted();
+
+        HDC mem = CreateCompatibleDC(hdcPaint);
+        if (!mem) return;
+        HBITMAP hbm = CreateCompatibleBitmap(hdcPaint, cw, ch);
+        if (!hbm) {
+            DeleteDC(mem);
+            return;
+        }
+        HGDIOBJ oldBm = SelectObject(mem, hbm);
+
+        // 1. Vista artwork banner + pure white task grid surface
+        RenderHeroBackdrop(mem, cw, heroH, hc, haveGdip);
+        RECT rcGrid{0, heroH, cw, ch};
+        FillRect(mem, &rcGrid, hc ? GetSysColorBrush(COLOR_WINDOW)
+                                  : reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+
+        // 2. Hero foreground text + action button:
+        //    During a transition, perform true subpixel-Clean AlphaBlend crossfade over static hero backdrop!
+        const int curHeroIdx = HeroTaskIndex();
+        if (m_heroTransitionActive && m_heroBgLayer.Ensure(hdcPaint, cw, heroH) &&
+            m_heroNewTextLayer.Ensure(hdcPaint, cw, heroH)) {
+            const float rawT = std::clamp(m_transElapsed / std::max(0.01f, m_transDuration), 0.0f, 1.0f);
+            BitBlt(m_heroBgLayer.dc, 0, 0, cw, heroH, mem, 0, 0, SRCCOPY);
+
+            // Outgoing hero text/button fades out smoothly over 0..54%
+            if (m_heroOldValid && m_heroOldTextLayer.w == cw && m_heroOldTextLayer.h == heroH) {
+                const float outP = std::clamp(rawT / 0.54f, 0.0f, 1.0f);
+                const float outAlpha = 1.0f - SmoothStep(outP);
+                if (outAlpha > 0.004f) {
+                    BLENDFUNCTION bf{AC_SRC_OVER, 0, ClampByte(outAlpha * 255.0f), 0};
+                    AlphaBlend(mem, 0, 0, cw, heroH, m_heroOldTextLayer.dc, 0, 0, cw, heroH, bf);
+                }
+            }
+
+            // Incoming hero text/button fades in smoothly (UIFILE/3 fadeIn alpha|s|fast)
+            const float inStart = m_heroOldValid ? 0.16f : 0.0f;
+            const float inP = std::clamp((rawT - inStart) / std::max(0.01f, 1.0f - inStart), 0.0f, 1.0f);
+            const float inAlpha = SmoothStep(inP);
+            if (inAlpha > 0.004f) {
+                BitBlt(m_heroNewTextLayer.dc, 0, 0, cw, heroH, m_heroBgLayer.dc, 0, 0, SRCCOPY);
+                DrawHeroTextAndButtonSurface(m_heroNewTextLayer.dc, curHeroIdx, cw, heroH, hc, haveGdip);
+                BLENDFUNCTION bf{AC_SRC_OVER, 0, ClampByte(inAlpha * 255.0f), 0};
+                AlphaBlend(mem, 0, 0, cw, heroH, m_heroNewTextLayer.dc, 0, 0, cw, heroH, bf);
+            }
+        } else {
+            // Steady state: direct render with zero extra copies
+            DrawHeroTextAndButtonSurface(mem, curHeroIdx, cw, heroH, hc, haveGdip);
+        }
+
+        // 3. Watermark (UIFILE/3 atom(welcome)) + animated hero icons (picAway + previewPic) + task grid
+        if (haveGdip) {
+            Gdiplus::Graphics gr(mem);
+            DrawHeroWatermark(gr, cw, heroH, hc);
+            DrawHeroIconsGdip(gr);
+            DrawTaskGridVisualsGdip(gr, cw, ch, heroH, hc);
+        }
+
+        // Vista group captions are additive; task selection, hover and Aero tile rendering remain original.
+        DrawVistaSectionHeaders(mem, cw, ch, hc);
+
+        // Crisp native GDI ClearType text for Vista task tiles.
+        DrawTaskGridTextGdi(mem, cw, ch, heroH, hc);
+
+        BitBlt(hdcPaint, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBm);
+        DeleteObject(hbm);
+        DeleteDC(mem);
+    }
+
+    int HitTestTile(POINT pt) const {
+        if (pt.y < m_rcHero.bottom) return -1;
+        for (size_t i = 0; i < m_tasks.size(); ++i) {
+            if (PtInRect(&m_tasks[i].tileRect, pt)) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    void UpdateTooltipForTile(int tileIdx) {
+        if (!m_hwndTooltip) return;
+        if (tileIdx == m_tooltipTileIndex) return;
+        m_tooltipTileIndex = tileIdx;
+
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = m_hwnd;
+        ti.uId = 1;
+        if (tileIdx >= 0 && tileIdx < static_cast<int>(m_tasks.size())) {
+            const std::wstring& tip = m_tasks[static_cast<size_t>(tileIdx)].infoTip;
+            ti.lpszText = const_cast<LPWSTR>(tip.c_str());
+            SendMessageW(m_hwndTooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+            SendMessageW(m_hwndTooltip, TTM_ACTIVATE, TRUE, 0);
+        } else {
+            SendMessageW(m_hwndTooltip, TTM_ACTIVATE, FALSE, 0);
+        }
+    }
+
+    void EnsureSelectedVisible() {
+        if (m_selectedIndex < 0 || m_selectedIndex >= static_cast<int>(m_tasks.size())) return;
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        const int viewTop = m_rcHero.bottom;
+        const int viewBot = rc.bottom;
+        const RECT& tr = m_tasks[static_cast<size_t>(m_selectedIndex)].tileRect;
+        if (tr.top < viewTop) {
+            m_scrollY = std::max<int>(0, m_scrollY - (viewTop - tr.top) - S(8));
+            UpdateLayout();
+        } else if (tr.bottom > viewBot) {
+            m_scrollY = std::min<int>(m_maxScrollY, m_scrollY + (tr.bottom - viewBot) + S(8));
+            UpdateLayout();
+        }
+    }
+
+    void TransitionHeroPreview(int oldHeroIdx, int newHeroIdx, int sourceTileIdx) {
+        if (oldHeroIdx == newHeroIdx) return;
+        m_hoverActionBtn = false;
+        m_pressActionBtn = false;
+        const bool animOn = AreClientAnimationsEnabled();
+        if (animOn) {
+            CaptureOutgoingHeroText(oldHeroIdx);
+            m_prevTaskIndex = oldHeroIdx;
+            m_picAwayStart = m_heroTransitionActive ? m_picCurrentRect : TargetHeroIconRect();
+
+            // Directional exponential icon glide (UIFILE/3 previewPic)
+            const Gdiplus::RectF dst = TargetHeroIconRect();
+            float dx = Sf(10.0f);
+            float dy = Sf(10.0f);
+            if (sourceTileIdx >= 0 && sourceTileIdx < static_cast<int>(m_tasks.size())) {
+                const RECT& tileR = m_tasks[static_cast<size_t>(sourceTileIdx)].tileRect;
+                dx = std::clamp(static_cast<float>(tileR.left - S(16)) * 0.14f,
+                                -Sf(10.0f), Sf(44.0f));
+                dy = std::clamp(static_cast<float>(tileR.top - S(32)) * 0.10f,
+                                Sf(6.0f), Sf(26.0f));
+            }
+            m_picInStart = Gdiplus::RectF(dst.X + dx, dst.Y + dy,
+                                          dst.Width * 0.78f, dst.Height * 0.78f);
+            m_picCurrentRect = m_picInStart;
+            m_transElapsed = 0.0f;
+            m_transDuration = 0.27f;
+            m_heroTransitionActive = true;
+            if (newHeroIdx == 0 && oldHeroIdx != 0) {
+                m_welcomeDelay = 0.09f;  // UIFILE/3 delayshort on welcome return
+            }
+            EnsureAnimTimer();
+        } else {
+            FinishAnimationsImmediately();
+        }
+    }
+
+    void UnselectTask(bool clearBtnFocus = true) {
+        const bool hadSelection = (m_selectedIndex != -1);
+        const bool hadBtnFocus = clearBtnFocus && m_focusActionBtn;
+        if (!hadSelection && !hadBtnFocus) return;
+
+        const int oldHeroIdx = HeroTaskIndex();
+        m_selectedIndex = -1;
+        if (clearBtnFocus) m_focusActionBtn = false;
+        const int newHeroIdx = HeroTaskIndex();  // 0 (defaulttask)
+
+        UpdateLayout();
+        if (oldHeroIdx != newHeroIdx) {
+            TransitionHeroPreview(oldHeroIdx, newHeroIdx, 0);
+        }
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    void SelectTask(int idx, bool clearBtnFocus = true) {
+        if (m_tasks.empty()) return;
+        idx = std::clamp(idx, 0, static_cast<int>(m_tasks.size()) - 1);
+        const bool taskChanged = (idx != m_selectedIndex);
+        if (!taskChanged && !(clearBtnFocus && m_focusActionBtn)) return;
+
+        if (taskChanged) {
+            const int oldHeroIdx = HeroTaskIndex();
+            m_selectedIndex = idx;
+            if (clearBtnFocus) m_focusActionBtn = false;
+            const int newHeroIdx = HeroTaskIndex();
+
+            UpdateLayout();
+            EnsureSelectedVisible();
+            if (oldHeroIdx != newHeroIdx) {
+                TransitionHeroPreview(oldHeroIdx, newHeroIdx, idx);
+            }
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        } else if (clearBtnFocus && m_focusActionBtn) {
+            m_focusActionBtn = false;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    }
+
+    static const wchar_t* InPlaceTargetForTask(TaskKind kind) {
+        // Vista Control Panel links navigated inside the existing Welcome Center frame.
+        switch (kind) {
+            case TaskKind::ViewComputerDetails: return kShellSystem;
+            case TaskKind::AddUsers:            return kShellUserAccounts;
+            case TaskKind::ConnectInternet:     return kShellNetworkSharing;
+            case TaskKind::Personalize:         return kShellPersonalization;
+            case TaskKind::EaseOfAccess:        return kShellEaseOfAccess;
+            case TaskKind::BackupRestore:       return kShellBackupAndRestore;
+            case TaskKind::ControlPanel:        return L"::{26EE0668-A00A-44D7-9371-BEB064C98683}";
+            default:                            return nullptr;
+        }
+    }
+
+    bool NavigateTaskInPlace(TaskKind kind) {
+        const wchar_t* target = InPlaceTargetForTask(kind);
+        if (!target || !m_browser || !m_hwnd || !IsWindow(m_hwnd)) return false;
+
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        const HRESULT hrParse = SHParseDisplayName(target, nullptr, &pidl, 0, nullptr);
+        if (FAILED(hrParse) || !pidl) {
+            Wh_Log(L"Could not parse in-place destination for task %d (hr=0x%08X)",
+                   static_cast<int>(kind), static_cast<unsigned>(hrParse));
+            if (pidl) CoTaskMemFree(pidl);
+            return false;
+        }
+
+        // BrowseObject must run on the view's UI/STA thread. Hold both COM objects
+        // because a successful navigation can synchronously destroy this view window.
+        IShellBrowser* browser = m_browser;
+        browser->AddRef();
+        AddRef();
+        const HRESULT hrBrowse = browser->BrowseObject(pidl, SBSP_ABSOLUTE | SBSP_SAMEBROWSER);
+        CoTaskMemFree(pidl);
+        browser->Release();
+        const bool succeeded = SUCCEEDED(hrBrowse);
+        Wh_Log(L"In-place navigation for task %d: hr=0x%08X",
+               static_cast<int>(kind), static_cast<unsigned>(hrBrowse));
+        Release();
+        return succeeded;
+    }
+
+    void LaunchSelectedTask() {
+        const int idx = HeroTaskIndex();
+        if (idx >= 0 && idx < static_cast<int>(m_tasks.size())) {
+            const TaskKind kind = m_tasks[static_cast<size_t>(idx)].spec->kind;
+            if (InPlaceTargetForTask(kind)) {
+                if (!PostMessageW(m_hwnd, WM_GS_NAVIGATE_TASK, static_cast<WPARAM>(kind), 0))
+                    DispatchTaskAsync(kind);
+            } else {
+                DispatchTaskAsync(kind);
+            }
+        }
+    }
+
+    LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+            case WM_CREATE: {
+                QueryPerformanceFrequency(&m_qpcFreq);
+                QueryPerformanceCounter(&m_lastTick);
+                m_dpi = QueryWindowDpi(m_hwnd);
+                RecreateFonts();
+                EnsureGdiplusStarted();
+                EnsureStaticBitmaps();
+                RebuildTasks();
+
+                INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_WIN95_CLASSES};
+                InitCommonControlsEx(&icc);
+                m_hwndTooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                                                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                                m_hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+                if (m_hwndTooltip) {
+                    SendMessageW(m_hwndTooltip, TTM_SETMAXTIPWIDTH, 0, S(340));
+                    TOOLINFOW ti{};
+                    ti.cbSize = sizeof(ti);
+                    ti.uFlags = TTF_SUBCLASS;
+                    ti.hwnd = m_hwnd;
+                    ti.uId = 1;
+                    GetClientRect(m_hwnd, &ti.rect);
+                    ti.lpszText = const_cast<LPWSTR>(L"");
+                    SendMessageW(m_hwndTooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+                    SendMessageW(m_hwndTooltip, TTM_ACTIVATE, FALSE, 0);
+                }
+
+                {
+                    std::lock_guard<std::mutex> lk(g_viewsMutex);
+                    g_openViews.push_back(m_hwnd);
+                    UpdateProtectedCountLocked();
+                }
+                UpdateLayout();
+                StartEntranceAnimation();
+                PostMessageW(m_hwnd, WM_GS_CHECK_FRAME, 0, 0);
+                ArmFrameCheckTimer();
+                return 0;
+            }
+
+            case WM_DESTROY: {
+                m_destroying = true;
+                DetachFrameSubclasses();
+                StopAnimTimer();
+                KillTimer(m_hwnd, kTimerFrameCheck);
+                {
+                    std::lock_guard<std::mutex> lk(g_viewsMutex);
+                    g_openViews.erase(std::remove(g_openViews.begin(), g_openViews.end(), m_hwnd),
+                                      g_openViews.end());
+                    UpdateProtectedCountLocked();
+                }
+                if (m_hwndTooltip) {
+                    DestroyWindow(m_hwndTooltip);
+                    m_hwndTooltip = nullptr;
+                }
+                DestroyHeroLayers();
+                m_tasks.clear();
+                m_vistaBanner.reset();
+                m_profileTopFrame.reset();
+                m_profileAvatar.reset();
+                m_profileAvatarFrame.reset();
+                m_bmpGreenArrow.reset();
+                m_bmpBtnHot.reset();
+                m_bmpBtnPress.reset();
+                m_bmpBtnFocus.reset();
+                ClearOobeBitmaps();
+                DestroyFonts();
+                return 0;
+            }
+
+            case WM_TIMER:
+                if (wParam == kTimerAnim) {
+                    StepAnimations();
+                    return 0;
+                }
+                if (wParam == kTimerFrameCheck) {
+                    EnsureCleanFrameBounds();
+                    ++m_frameCheckCount;
+                    if (m_frameCheckCount >= 25) {
+                        KillTimer(m_hwnd, kTimerFrameCheck);
+                    }
+                    return 0;
+                }
+                break;
+
+            case WM_GS_CHECK_FRAME:
+                m_frameCheckPending = false;
+                EnsureCleanFrameBounds();
+                return 0;
+
+            case WM_GS_NAVIGATE_TASK: {
+                const TaskKind kind = static_cast<TaskKind>(wParam);
+                if (!NavigateTaskInPlace(kind)) {
+                    // Preserve existing legacy / Settings fallbacks if this Control Panel
+                    // destination is unavailable on the current Windows installation.
+                    DispatchTaskAsync(kind);
+                }
+                return 0;
+            }
+
+            case WM_GS_FINISH_ANIMS:
+                FinishAnimationsImmediately();
+                return 0;
+
+            case WM_SHOWWINDOW:
+                if (wParam == FALSE) {
+                    DetachFrameSubclasses();
+                } else {
+                    EnsureCleanFrameBounds();
+                    PostDeferredFrameCheck();
+                    ArmFrameCheckTimer();
+                }
+                break;
+
+            case WM_WINDOWPOSCHANGING: {
+                if (!m_inFrameSnap && !m_destroying && IsViewStyleVisible(m_hwnd)) {
+                    auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+                    HWND outer = OuterFrameHwnd();
+                    if (wp && outer && (wp->flags & SWP_HIDEWINDOW) == 0) {
+                        RECT rcOuter{};
+                        GetClientRect(outer, &rcOuter);
+                        const int frameW = static_cast<int>(rcOuter.right - rcOuter.left);
+                        const int frameH = static_cast<int>(rcOuter.bottom - rcOuter.top);
+                        if (frameW > 0 && frameH > 0) {
+                            wp->x = 0;
+                            wp->y = 0;
+                            wp->cx = frameW;
+                            wp->cy = frameH;
+                            wp->hwndInsertAfter = HWND_TOP;
+                            wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                        }
+                    }
+                }
+                break;
+            }
+
+            case WM_WINDOWPOSCHANGED:
+                EnsureCleanFrameBounds();
+                break;
+
+            case WM_SIZE:
+                EnsureCleanFrameBounds();
+                ArmFrameCheckTimer();
+                DestroyHeroLayers();
+                UpdateLayout();
+                if (m_hwndTooltip) {
+                    TOOLINFOW ti{};
+                    ti.cbSize = sizeof(ti);
+                    ti.hwnd = m_hwnd;
+                    ti.uId = 1;
+                    GetClientRect(m_hwnd, &ti.rect);
+                    SendMessageW(m_hwndTooltip, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&ti));
+                }
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+
+            case WM_DPICHANGED: {
+                const UINT newDpi = HIWORD(wParam);
+                if (newDpi >= 72 && newDpi <= 480) {
+                    m_dpi = newDpi;
+                    DestroyHeroLayers();
+                    RecreateFonts();
+                    UpdateLayout();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+
+            case WM_SETTINGCHANGE:
+            case WM_THEMECHANGED:
+                DestroyHeroLayers();
+                UpdateLayout();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+
+            case WM_GS_ASSETS_UPDATED:
+                DestroyHeroLayers();
+                EnsureStaticBitmaps();
+                RebuildTasks();
+                UpdateLayout();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+
+            case WM_GS_CLOSE_FOR_UNINIT:
+                if (m_hwnd && IsWindow(m_hwnd)) {
+                    DestroyWindow(m_hwnd);
+                }
+                return 0;
+
+            case WM_ERASEBKGND:
+                return 1;
+
+            case WM_PAINT: {
+                if (!m_inFrameSnap && !m_destroying) {
+                    HWND outer = OuterFrameHwnd();
+                    RECT rcRgn{};
+                    bool drifted =
+                        (m_subclassedHost && GetWindowRgnBox(m_subclassedHost, &rcRgn) != ERROR) ||
+                        GetWindowRgnBox(m_hwnd, &rcRgn) != ERROR;
+                    if (!drifted && outer) {
+                        RECT rcOuter{}, rcMe{};
+                        GetClientRect(outer, &rcOuter);
+                        GetClientRect(m_hwnd, &rcMe);
+                        drifted = (rcMe.right != rcOuter.right || rcMe.bottom != rcOuter.bottom);
+                    }
+                    if (drifted) EnsureCleanFrameBounds();
+                }
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(m_hwnd, &ps);
+                if (hdc) Paint(hdc);
+                EndPaint(m_hwnd, &ps);
+                return 0;
+            }
+
+            case WM_SETCURSOR: {
+                if (LOWORD(lParam) == HTCLIENT) {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    ScreenToClient(m_hwnd, &pt);
+                    const bool hand = PtInRect(&m_rcActionBtn, pt) || (HitTestTile(pt) >= 0);
+                    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(hand ? 32649 : 32512)));
+                    return TRUE;
+                }
+                break;
+            }
+
+            case WM_MOUSEMOVE: {
+                if (!m_trackingMouse) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, m_hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    m_trackingMouse = true;
+                }
+                const POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                const bool hotBtn = PtInRect(&m_rcActionBtn, pt) != FALSE;
+                const int hotTile = HitTestTile(pt);
+                UpdateTooltipForTile(hotTile);
+                if (hotBtn != m_hoverActionBtn || hotTile != m_hoverTileIndex) {
+                    m_hoverActionBtn = hotBtn;
+                    m_hoverTileIndex = hotTile;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+
+            case WM_MOUSELEAVE:
+                m_trackingMouse = false;
+                UpdateTooltipForTile(-1);
+                if (m_hoverActionBtn || m_hoverTileIndex != -1 || m_pressActionBtn) {
+                    m_hoverActionBtn = false;
+                    m_hoverTileIndex = -1;
+                    m_pressActionBtn = false;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+
+            case WM_LBUTTONDOWN: {
+                SetFocus(m_hwnd);
+                if (m_browser) m_browser->OnViewWindowActive(static_cast<IShellView*>(this));
+                const POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                if (PtInRect(&m_rcActionBtn, pt)) {
+                    m_pressActionBtn = true;
+                    m_focusActionBtn = true;
+                    SetCapture(m_hwnd);
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                const int idx = HitTestTile(pt);
+                if (idx >= 0) {
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && idx == m_selectedIndex) {
+                        UnselectTask(true);
+                    } else {
+                        SelectTask(idx, true);
+                    }
+                } else if (pt.y >= m_rcHero.bottom) {
+                    // Clicking empty white space in the task grid unselects the active tile
+                    // and returns the hero banner to Win7's defaulttask welcome view.
+                    UnselectTask(true);
+                } else if (m_focusActionBtn) {
+                    m_focusActionBtn = false;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+
+            case WM_LBUTTONUP: {
+                if (m_pressActionBtn) {
+                    const POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                    m_pressActionBtn = false;
+                    if (GetCapture() == m_hwnd) ReleaseCapture();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    if (PtInRect(&m_rcActionBtn, pt)) {
+                        LaunchSelectedTask();
+                    }
+                    return 0;
+                }
+                return 0;
+            }
+
+            case WM_LBUTTONDBLCLK: {
+                const POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                const int idx = HitTestTile(pt);
+                if (idx >= 0) {
+                    SelectTask(idx, true);
+                    LaunchSelectedTask();
+                } else if (pt.y >= m_rcHero.bottom) {
+                    UnselectTask(true);
+                }
+                return 0;
+            }
+
+            case WM_KEYDOWN: {
+                const int n = static_cast<int>(m_tasks.size());
+                if (n == 0) return 0;
+                switch (wParam) {
+                    case VK_LEFT:
+                        SelectTask(m_selectedIndex < 0 ? 0 : m_selectedIndex - 1);
+                        return 0;
+                    case VK_RIGHT:
+                        SelectTask(m_selectedIndex < 0 ? 0 : m_selectedIndex + 1);
+                        return 0;
+                    case VK_UP:
+                        SelectTask(m_selectedIndex < 0 ? 0 : m_selectedIndex - m_cols);
+                        return 0;
+                    case VK_DOWN:
+                        SelectTask(m_selectedIndex < 0 ? 0 : m_selectedIndex + m_cols);
+                        return 0;
+                    case VK_HOME:
+                        SelectTask(0);
+                        return 0;
+                    case VK_END:
+                        SelectTask(n - 1);
+                        return 0;
+                    case VK_ESCAPE:
+                        UnselectTask(true);
+                        return 0;
+                    case VK_TAB:
+                        m_focusActionBtn = !m_focusActionBtn;
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+                        return 0;
+                    case VK_RETURN:
+                    case VK_SPACE:
+                        LaunchSelectedTask();
+                        return 0;
+                    case VK_F1:
+                        DispatchHelpAsync();
+                        return 0;
+                    default:
+                        break;
+                }
+                break;
+            }
+
+            case WM_MOUSEWHEEL: {
+                if (m_maxScrollY > 0) {
+                    const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                    m_scrollY = std::clamp(m_scrollY - (delta * S(40)) / WHEEL_DELTA, 0, m_maxScrollY);
+                    UpdateLayout();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+
+            case WM_VSCROLL: {
+                SCROLLINFO si{sizeof(si), SIF_ALL, 0, 0, 0, 0, 0};
+                GetScrollInfo(m_hwnd, SB_VERT, &si);
+                int pos = si.nPos;
+                switch (LOWORD(wParam)) {
+                    case SB_LINEUP:        pos -= S(24); break;
+                    case SB_LINEDOWN:      pos += S(24); break;
+                    case SB_PAGEUP:        pos -= static_cast<int>(si.nPage); break;
+                    case SB_PAGEDOWN:      pos += static_cast<int>(si.nPage); break;
+                    case SB_THUMBTRACK:    pos = si.nTrackPos; break;
+                    case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+                    default: break;
+                }
+                m_scrollY = std::clamp(pos, 0, m_maxScrollY);
+                UpdateLayout();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
+
+            case WM_SETFOCUS:
+                if (m_browser) m_browser->OnViewWindowActive(static_cast<IShellView*>(this));
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+
+            case WM_CAPTURECHANGED:
+                if (m_pressActionBtn) {
+                    m_pressActionBtn = false;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+
+            case WM_KILLFOCUS:
+                m_pressActionBtn = false;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+
+            case WM_NCDESTROY:
+                SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, 0);
+                m_hwnd = nullptr;
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+    }
+
+    static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        CGettingStartedView* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            self = reinterpret_cast<CGettingStartedView*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            if (self) self->m_hwnd = hwnd;
+        } else {
+            self = reinterpret_cast<CGettingStartedView*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        }
+        if (self) {
+            ComRefGuard guard(self);
+            try {
+                return self->HandleMessage(hwnd, msg, wParam, lParam);
+            } catch (...) {
+                return 0;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    static bool EnsureViewClassRegistered() {
+        if (g_viewClassRegistered.load(std::memory_order_acquire)) return true;
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+        wc.lpfnWndProc = StaticWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = nullptr;
+        wc.lpszClassName = kViewClassName;
+        if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            g_viewClassRegistered.store(true, std::memory_order_release);
+            return true;
+        }
+        return false;
+    }
+
+public:
+    explicit CGettingStartedView(IShellFolder2* folder = nullptr) : m_folder(folder) {
+        if (m_folder) m_folder->AddRef();
+    }
+    ~CGettingStartedView() {
+        m_destroying = true;
+        DetachFrameSubclasses();
+        DestroyHeroLayers();
+        m_tasks.clear();
+        m_bmpGreenArrow.reset();
+        m_bmpBtnHot.reset();
+        m_bmpBtnPress.reset();
+        m_bmpBtnFocus.reset();
+        ClearOobeBitmaps();
+        DestroyFonts();
+        if (m_browser) {
+            m_browser->Release();
+            m_browser = nullptr;
+        }
+        if (m_site) {
+            m_site->Release();
+            m_site = nullptr;
+        }
+        if (m_folder) {
+            m_folder->Release();
+            m_folder = nullptr;
+        }
+    }
+
+    // IUnknown
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        try {
+            if (!ppv) return E_POINTER;
+            if (IsEqualGUID(riid, kIidUnknown) || IsEqualGUID(riid, kIidOleWindow) ||
+                IsEqualGUID(riid, kIidShellView) || IsEqualGUID(riid, kIidShellView2) ||
+                IsEqualGUID(riid, kIidShellView3)) {
+                *ppv = static_cast<IShellView3*>(this);
+            } else if (IsEqualGUID(riid, kIidFolderView) || IsEqualGUID(riid, kIidFolderView2)) {
+                *ppv = static_cast<IFolderView2*>(this);
+            } else if (IsEqualGUID(riid, kIidBrowserFrameOptions)) {
+                *ppv = static_cast<IBrowserFrameOptions*>(this);
+            } else if (IsEqualGUID(riid, kIidPersist) || IsEqualGUID(riid, kIidPersistIDList)) {
+                *ppv = static_cast<IPersistIDList*>(this);
+            } else if (IsEqualGUID(riid, kIidObjectWithSite)) {
+                *ppv = static_cast<IObjectWithSite*>(this);
+            } else if (IsEqualGUID(riid, kIidExplorerPaneVisibility)) {
+                *ppv = static_cast<IExplorerPaneVisibility*>(this);
+            } else if (IsEqualGUID(riid, kIidFrameLayoutDefinition)) {
+                *ppv = static_cast<IFrameLayoutDefinition*>(this);
+            } else if (IsEqualGUID(riid, kIidServiceProvider)) {
+                *ppv = static_cast<IServiceProvider*>(this);
+            } else {
+                *ppv = nullptr;
+                return E_NOINTERFACE;
+            }
+            AddRef();
+            return S_OK;
+        } catch (...) {
+            if (ppv) *ppv = nullptr;
+            return E_FAIL;
+        }
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+
+    // IFolderView / IFolderView2 — MANDATORY for custom IShellView so Explorer retrieves
+    // IExplorerPaneVisibility, IFrameLayoutDefinition, IFolderType, IShellFolder, and IShellItem!
+    HRESULT STDMETHODCALLTYPE GetCurrentViewMode(UINT* pViewMode) override {
+        if (!pViewMode) return E_POINTER;
+        *pViewMode = FVM_TILE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetCurrentViewMode(UINT ViewMode) override {
+        m_folderSettings.ViewMode = ViewMode;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFolder(REFIID riid, void** ppv) override {
+        try {
+            if (!ppv) return E_POINTER;
+            *ppv = nullptr;
+            if (IsEqualGUID(riid, kIidShellItem)) {
+                PIDLIST_ABSOLUTE pidl = nullptr;
+                if (SUCCEEDED(GetIDList(&pidl)) && pidl) {
+                    const HRESULT hr = SHCreateItemFromIDList(pidl, riid, ppv);
+                    CoTaskMemFree(pidl);
+                    return hr;
+                }
+                return E_FAIL;
+            }
+            if (m_folder) {
+                const HRESULT hr = m_folder->QueryInterface(riid, ppv);
+                if (SUCCEEDED(hr)) return hr;
+            }
+            if (IsEqualGUID(riid, kIidExplorerPaneVisibility) ||
+                IsEqualGUID(riid, kIidFrameLayoutDefinition)) {
+                return QueryInterface(riid, ppv);
+            }
+            return E_NOINTERFACE;
+        } catch (...) {
+            if (ppv) *ppv = nullptr;
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE Item(int, PITEMID_CHILD* ppidl) override {
+        if (ppidl) *ppidl = nullptr;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE ItemCount(UINT, int* pcItems) override {
+        if (!pcItems) return E_POINTER;
+        *pcItems = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Items(UINT, REFIID, void** ppv) override {
+        if (ppv) *ppv = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectionMarkedItem(int* piItem) override {
+        if (!piItem) return E_POINTER;
+        *piItem = -1;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetFocusedItem(int* piItem) override {
+        if (!piItem) return E_POINTER;
+        *piItem = -1;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetItemPosition(PCUITEMID_CHILD, POINT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetSpacing(POINT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetDefaultSpacing(POINT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetAutoArrange() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SelectItem(int, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SelectAndPositionItems(UINT, PCUITEMID_CHILD_ARRAY, POINT*, DWORD) override {
+        return E_NOTIMPL;
+    }
+
+    // IFolderView2
+    HRESULT STDMETHODCALLTYPE SetGroupBy(REFPROPERTYKEY, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetGroupBy(PROPERTYKEY* pkey, BOOL* pfAscending) override {
+        if (pkey) *pkey = {};
+        if (pfAscending) *pfAscending = TRUE;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetViewProperty(PCUITEMID_CHILD, REFPROPERTYKEY, REFPROPVARIANT) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetViewProperty(PCUITEMID_CHILD, REFPROPERTYKEY, PROPVARIANT* ppropvar) override {
+        if (ppropvar) PropVariantInit(ppropvar);
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetTileViewProperties(PCUITEMID_CHILD, LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetExtendedTileViewProperties(PCUITEMID_CHILD, LPCWSTR) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetText(FVTEXTTYPE, LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetCurrentFolderFlags(DWORD dwMask, DWORD dwFlags) override {
+        m_folderSettings.fFlags = (m_folderSettings.fFlags & ~dwMask) | (dwFlags & dwMask);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentFolderFlags(DWORD* pdwFlags) override {
+        if (!pdwFlags) return E_POINTER;
+        *pdwFlags = m_folderSettings.fFlags | FWF_NOSUBFOLDERS | FWF_NOHEADERINALLVIEWS;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSortColumnCount(int* pcColumns) override {
+        if (!pcColumns) return E_POINTER;
+        *pcColumns = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSortColumns(const SORTCOLUMN*, int) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetSortColumns(SORTCOLUMN*, int) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetItem(int, REFIID, void** ppv) override {
+        if (ppv) *ppv = nullptr;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetVisibleItem(int, BOOL, int* piItem) override {
+        if (piItem) *piItem = -1;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectedItem(int, int* piItem) override {
+        if (piItem) *piItem = -1;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetSelection(BOOL, IShellItemArray** ppsia) override {
+        if (ppsia) *ppsia = nullptr;
+        return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectionState(PCUITEMID_CHILD, DWORD* pdwFlags) override {
+        if (pdwFlags) *pdwFlags = 0;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE InvokeVerbOnSelection(LPCSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetViewModeAndIconSize(FOLDERVIEWMODE uViewMode, int) override {
+        m_folderSettings.ViewMode = static_cast<UINT>(uViewMode);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetViewModeAndIconSize(FOLDERVIEWMODE* puViewMode, int* piImageSize) override {
+        if (puViewMode) *puViewMode = FVM_TILE;
+        if (piImageSize) *piImageSize = 48;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetGroupSubsetCount(UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetGroupSubsetCount(UINT* pcVisibleRows) override {
+        if (pcVisibleRows) *pcVisibleRows = 0;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetRedraw(BOOL fRedrawOn) override {
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            SendMessageW(m_hwnd, WM_SETREDRAW, fRedrawOn ? TRUE : FALSE, 0);
+            if (fRedrawOn) InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE IsMoveInSameFolder() override { return S_FALSE; }
+    HRESULT STDMETHODCALLTYPE DoRename() override { return E_NOTIMPL; }
+
+    // IBrowserFrameOptions
+    HRESULT STDMETHODCALLTYPE GetFrameOptions(BROWSERFRAMEOPTIONS,
+                                              BROWSERFRAMEOPTIONS* pdwOptions) override {
+        if (!pdwOptions) return E_POINTER;
+        *pdwOptions = BFO_NONE;
+        return S_OK;
+    }
+
+    // IPersist / IPersistIDList (keeps Explorer breadcrumb, tree, & Start Menu navigation synced)
+    HRESULT STDMETHODCALLTYPE GetClassID(CLSID* pClassID) override {
+        if (!pClassID) return E_POINTER;
+        *pClassID = kGuidGettingStarted;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetIDList(PCIDLIST_ABSOLUTE pidl) override {
+        if (!m_folder) return E_FAIL;
+        IPersistIDList* pid = nullptr;
+        if (FAILED(m_folder->QueryInterface(kIidPersistIDList, reinterpret_cast<void**>(&pid))) || !pid) {
+            return E_FAIL;
+        }
+        const HRESULT hr = pid->SetIDList(pidl);
+        pid->Release();
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE GetIDList(PIDLIST_ABSOLUTE* ppidl) override {
+        if (!ppidl) return E_POINTER;
+        *ppidl = nullptr;
+        if (!m_folder) return S_FALSE;
+        IPersistIDList* pid = nullptr;
+        if (FAILED(m_folder->QueryInterface(kIidPersistIDList, reinterpret_cast<void**>(&pid))) || !pid) {
+            return S_FALSE;
+        }
+        const HRESULT hr = pid->GetIDList(ppidl);
+        pid->Release();
+        return hr;
+    }
+
+    // IObjectWithSite
+    HRESULT STDMETHODCALLTYPE SetSite(IUnknown* pUnkSite) override {
+        if (m_site) m_site->Release();
+        m_site = pUnkSite;
+        if (m_site) m_site->AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** ppvSite) override {
+        if (!ppvSite) return E_POINTER;
+        *ppvSite = nullptr;
+        return m_site ? m_site->QueryInterface(riid, ppvSite) : E_FAIL;
+    }
+
+    // IExplorerPaneVisibility
+    HRESULT STDMETHODCALLTYPE GetPaneState(REFEXPLORERPANE ep, EXPLORERPANESTATE* peps) override {
+        return GetGettingStartedPaneState(ep, peps);
+    }
+
+    // IFrameLayoutDefinition
+    HRESULT STDMETHODCALLTYPE GetLayoutDefinition(IUnknown** ppunk) override {
+        return CreateGettingStartedLayoutDefinition(ppunk);
+    }
+    HRESULT STDMETHODCALLTYPE GetPossibleRedirectTarget(REFCLSID, int* piRedirect,
+                                                        PIDLIST_ABSOLUTE* ppidl) override {
+        if (piRedirect) *piRedirect = 0;
+        if (ppidl) *ppidl = nullptr;
+        return S_OK;
+    }
+
+    // IServiceProvider
+    HRESULT STDMETHODCALLTYPE QueryService(REFGUID guidService, REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualGUID(guidService, kIidShellView) || IsEqualGUID(guidService, kIidShellView2) ||
+            IsEqualGUID(guidService, kIidShellView3) || IsEqualGUID(guidService, kIidFolderView) ||
+            IsEqualGUID(guidService, kIidFolderView2)) {
+            return QueryInterface(riid, ppv);
+        }
+        if (IsEqualGUID(guidService, kIidExplorerPaneVisibility) ||
+            IsEqualGUID(riid, kIidExplorerPaneVisibility)) {
+            *ppv = static_cast<IExplorerPaneVisibility*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualGUID(guidService, kIidFrameLayoutDefinition) ||
+            IsEqualGUID(riid, kIidFrameLayoutDefinition)) {
+            *ppv = static_cast<IFrameLayoutDefinition*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (m_folder && (IsEqualGUID(riid, kIidShellFolder) || IsEqualGUID(riid, kIidShellFolder2) ||
+                         IsEqualGUID(riid, kIidFolderType))) {
+            return m_folder->QueryInterface(riid, ppv);
+        }
+        return E_NOINTERFACE;
+    }
+
+    // IOleWindow
+    HRESULT STDMETHODCALLTYPE GetWindow(HWND* phwnd) override {
+        if (!phwnd) return E_POINTER;
+        *phwnd = m_hwnd;
+        return m_hwnd ? S_OK : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE ContextSensitiveHelp(BOOL) override { return E_NOTIMPL; }
+
+    // IShellView
+    HRESULT STDMETHODCALLTYPE TranslateAccelerator(MSG* pmsg) override {
+        if (!pmsg) return S_FALSE;
+        if (pmsg->message == WM_KEYDOWN && m_hwnd && GetFocus() == m_hwnd) {
+            if (pmsg->wParam == VK_LEFT || pmsg->wParam == VK_RIGHT ||
+                pmsg->wParam == VK_UP || pmsg->wParam == VK_DOWN ||
+                pmsg->wParam == VK_HOME || pmsg->wParam == VK_END ||
+                pmsg->wParam == VK_RETURN || pmsg->wParam == VK_SPACE ||
+                pmsg->wParam == VK_F1) {
+                SendMessageW(m_hwnd, pmsg->message, pmsg->wParam, pmsg->lParam);
+                return S_OK;
+            }
+        }
+        return S_FALSE;
+    }
+
+    HRESULT STDMETHODCALLTYPE EnableModeless(BOOL) override { return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE UIActivate(UINT uState) override {
+        if (m_uiState == uState) return S_OK;
+        m_uiState = uState;
+        if (uState == SVUIA_DEACTIVATE) {
+            if (m_hwnd && IsWindow(m_hwnd) && !IsViewStyleVisible(m_hwnd)) {
+                DetachFrameSubclasses();
+            }
+        } else if (m_hwnd && IsWindow(m_hwnd)) {
+            EnsureCleanFrameBounds();
+            ArmFrameCheckTimer();
+            if (uState == SVUIA_ACTIVATE_FOCUS) SetFocus(m_hwnd);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Refresh() override {
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            DestroyHeroLayers();
+            EnsureStaticBitmaps();
+            RebuildTasks();
+            UpdateLayout();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return S_OK;
+    }

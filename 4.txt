@@ -1,0 +1,1625 @@
+
+
+
+
+
+
+
+private:
+    HRESULT CreateViewWindowCore(IShellBrowser* psb, const FOLDERSETTINGS* pfs,
+                                 const RECT* prcView, HWND* phWnd) {
+        if (!psb || !prcView || !phWnd) return E_INVALIDARG;
+        *phWnd = nullptr;
+        if (!EnsureViewClassRegistered()) return E_FAIL;
+
+        if (m_browser) {
+            m_browser->Release();
+            m_browser = nullptr;
+        }
+        if (pfs) m_folderSettings = *pfs;
+        m_browser = psb;
+        m_browser->AddRef();
+
+        HWND hwndParent = nullptr;
+        if (FAILED(m_browser->GetWindow(&hwndParent)) || !hwndParent) {
+            m_browser->Release();
+            m_browser = nullptr;
+            return E_FAIL;
+        }
+
+        m_destroying = false;
+        HWND hwnd = CreateWindowExW(
+            0, kViewClassName, L"",
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP,
+            prcView->left, prcView->top,
+            std::max<int>(1, static_cast<int>(prcView->right - prcView->left)),
+            std::max<int>(1, static_cast<int>(prcView->bottom - prcView->top)),
+            hwndParent, nullptr, GetModuleHandleW(nullptr), this);
+        if (!hwnd) {
+            m_browser->Release();
+            m_browser = nullptr;
+            return E_FAIL;
+        }
+        *phWnd = hwnd;
+        EnsureCleanFrameBounds();
+        return S_OK;
+    }
+
+public:
+    HRESULT STDMETHODCALLTYPE CreateViewWindow(IShellView*, LPCFOLDERSETTINGS pfs,
+                                               IShellBrowser* psb, RECT* prcView, HWND* phWnd) override {
+        try {
+            return CreateViewWindowCore(psb, pfs, prcView, phWnd);
+        } catch (...) {
+            if (phWnd) *phWnd = nullptr;
+            return E_FAIL;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE DestroyViewWindow() override {
+        try {
+            m_destroying = true;
+            DetachFrameSubclasses();
+            UIActivate(SVUIA_DEACTIVATE);
+            if (m_hwnd && IsWindow(m_hwnd)) {
+                DestroyWindow(m_hwnd);
+            }
+            m_hwnd = nullptr;
+            if (m_browser) {
+                m_browser->Release();
+                m_browser = nullptr;
+            }
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+
+    HRESULT STDMETHODCALLTYPE GetCurrentInfo(LPFOLDERSETTINGS pfs) override {
+        if (!pfs) return E_POINTER;
+        *pfs = m_folderSettings;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE AddPropertySheetPages(DWORD, LPFNADDPROPSHEETPAGE, LPARAM) override {
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE SaveViewState() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SelectItem(PCUITEMID_CHILD, SVSIF) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetItemObject(UINT, REFIID, void** ppv) override {
+        if (ppv) *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    // IShellView2
+    HRESULT STDMETHODCALLTYPE GetView(SHELLVIEWID* pvid, ULONG uView) override {
+        if (!pvid) return E_POINTER;
+        if (uView == SV2GV_CURRENTVIEW || uView == SV2GV_DEFAULTVIEW || uView == 0) {
+            *pvid = kVidTile;
+            return S_OK;
+        }
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE CreateViewWindow2(LPSV2CVW2_PARAMS lpParams) override {
+        try {
+            if (!lpParams || lpParams->cbSize < sizeof(SV2CVW2_PARAMS)) return E_INVALIDARG;
+            lpParams->hwndView = nullptr;
+            return CreateViewWindowCore(lpParams->psbOwner, lpParams->pfs,
+                                        lpParams->prcView, &lpParams->hwndView);
+        } catch (...) {
+            if (lpParams) lpParams->hwndView = nullptr;
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE HandleRename(PCUITEMID_CHILD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SelectAndPositionItem(PCUITEMID_CHILD, UINT, POINT*) override {
+        return S_OK;
+    }
+
+    // IShellView3
+    HRESULT STDMETHODCALLTYPE CreateViewWindow3(IShellBrowser* psbOwner, IShellView*,
+                                                SV3CVW3_FLAGS, FOLDERFLAGS dwMask,
+                                                FOLDERFLAGS dwFlags, FOLDERVIEWMODE fvMode,
+                                                const SHELLVIEWID*, const RECT* prcView,
+                                                HWND* phwndView) override {
+        try {
+            FOLDERSETTINGS fs = m_folderSettings;
+            if (fvMode != FVM_AUTO) fs.ViewMode = static_cast<UINT>(fvMode);
+            fs.fFlags = (fs.fFlags & ~dwMask) | (dwFlags & dwMask);
+            return CreateViewWindowCore(psbOwner, &fs, prcView, phwndView);
+        } catch (...) {
+            if (phwndView) *phwndView = nullptr;
+            return E_FAIL;
+        }
+    }
+};
+
+// ============================================================================
+// 9. Shell Folder COM Objects (IShellFolder2, IFrameLayoutDefinition,
+//    IPersistFolder2, IPersistIDList, IExplorerPaneVisibility,
+//    IObjectWithSite, ClassFactory, OpenControlPanel)
+// ============================================================================
+
+class CEmptyEnumIDList final : public IEnumIDList {
+    std::atomic<ULONG> m_ref{1};
+
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualGUID(riid, kIidUnknown) || IsEqualGUID(riid, kIidEnumIDList)) {
+            *ppv = static_cast<IEnumIDList*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE Next(ULONG, PITEMID_CHILD* rgelt, ULONG* pceltFetched) override {
+        if (rgelt) *rgelt = nullptr;
+        if (pceltFetched) *pceltFetched = 0;
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG) override { return S_FALSE; }
+    HRESULT STDMETHODCALLTYPE Reset() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumIDList** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        *ppenum = new (std::nothrow) CEmptyEnumIDList();
+        return *ppenum ? S_OK : E_OUTOFMEMORY;
+    }
+};
+
+class CGettingStartedFolder final
+    : public IShellFolder2,
+      public IPersistFolder2,
+      public IPersistIDList,
+      public IExplorerPaneVisibility,
+      public IFrameLayoutDefinition,
+      public IGsFolderType,
+      public IObjectWithSite {
+    std::atomic<ULONG> m_ref{1};
+    PIDLIST_ABSOLUTE m_pidl = nullptr;
+    IUnknown* m_site = nullptr;
+
+    void ReplacePidl(PCIDLIST_ABSOLUTE pidl) {
+        if (m_pidl) {
+            CoTaskMemFree(m_pidl);
+            m_pidl = nullptr;
+        }
+        if (pidl) m_pidl = ILCloneFull(pidl);
+    }
+
+public:
+    CGettingStartedFolder() = default;
+    ~CGettingStartedFolder() {
+        if (m_pidl) CoTaskMemFree(m_pidl);
+        if (m_site) m_site->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        try {
+            if (!ppv) return E_POINTER;
+            if (IsEqualGUID(riid, kIidUnknown) || IsEqualGUID(riid, kIidShellFolder) ||
+                IsEqualGUID(riid, kIidShellFolder2)) {
+                *ppv = static_cast<IShellFolder2*>(this);
+            } else if (IsEqualGUID(riid, kIidPersist) || IsEqualGUID(riid, kIidPersistFolder) ||
+                       IsEqualGUID(riid, kIidPersistFolder2)) {
+                *ppv = static_cast<IPersistFolder2*>(this);
+            } else if (IsEqualGUID(riid, kIidPersistIDList)) {
+                *ppv = static_cast<IPersistIDList*>(this);
+            } else if (IsEqualGUID(riid, kIidExplorerPaneVisibility)) {
+                *ppv = static_cast<IExplorerPaneVisibility*>(this);
+            } else if (IsEqualGUID(riid, kIidFrameLayoutDefinition)) {
+                *ppv = static_cast<IFrameLayoutDefinition*>(this);
+            } else if (IsEqualGUID(riid, kIidFolderType)) {
+                *ppv = static_cast<IGsFolderType*>(this);
+            } else if (IsEqualGUID(riid, kIidObjectWithSite)) {
+                *ppv = static_cast<IObjectWithSite*>(this);
+            } else {
+                *ppv = nullptr;
+                return E_NOINTERFACE;
+            }
+            AddRef();
+            return S_OK;
+        } catch (...) {
+            if (ppv) *ppv = nullptr;
+            return E_FAIL;
+        }
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+
+    // IShellFolder
+    HRESULT STDMETHODCALLTYPE ParseDisplayName(HWND, IBindCtx*, LPWSTR, ULONG*, PIDLIST_RELATIVE* ppidl, ULONG*) override {
+        if (ppidl) *ppidl = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE EnumObjects(HWND, SHCONTF, IEnumIDList** ppenumIDList) override {
+        if (!ppenumIDList) return E_POINTER;
+        *ppenumIDList = new (std::nothrow) CEmptyEnumIDList();
+        return *ppenumIDList ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE BindToObject(PCUIDLIST_RELATIVE, IBindCtx*, REFIID, void** ppv) override {
+        if (ppv) *ppv = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE BindToStorage(PCUIDLIST_RELATIVE, IBindCtx*, REFIID, void** ppv) override {
+        if (ppv) *ppv = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE CompareIDs(LPARAM, PCUIDLIST_RELATIVE, PCUIDLIST_RELATIVE) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE CreateViewObject(HWND, REFIID riid, void** ppv) override {
+        try {
+            if (!ppv) return E_POINTER;
+            *ppv = nullptr;
+            if (IsEqualGUID(riid, kIidShellView) || IsEqualGUID(riid, kIidShellView2) ||
+                IsEqualGUID(riid, kIidShellView3) || IsEqualGUID(riid, kIidFolderView) ||
+                IsEqualGUID(riid, kIidFolderView2) || IsEqualGUID(riid, kIidBrowserFrameOptions) ||
+                IsEqualGUID(riid, kIidUnknown)) {
+                auto* view = new (std::nothrow) CGettingStartedView(static_cast<IShellFolder2*>(this));
+                if (!view) return E_OUTOFMEMORY;
+                const HRESULT hr = view->QueryInterface(riid, ppv);
+                view->Release();
+                return hr;
+            }
+            if (IsEqualGUID(riid, kIidFrameLayoutDefinition)) {
+                *ppv = static_cast<IFrameLayoutDefinition*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (IsEqualGUID(riid, kIidExplorerPaneVisibility)) {
+                *ppv = static_cast<IExplorerPaneVisibility*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (IsEqualGUID(riid, kIidFolderType)) {
+                *ppv = static_cast<IGsFolderType*>(this);
+                AddRef();
+                return S_OK;
+            }
+            return E_NOINTERFACE;
+        } catch (...) {
+            if (ppv) *ppv = nullptr;
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY, SFGAOF* rgfInOut) override {
+        if (!rgfInOut) return E_POINTER;
+        if (cidl == 0) {
+            *rgfInOut &= (SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_CANLINK);
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetUIObjectOf(HWND, UINT, PCUITEMID_CHILD_ARRAY, REFIID, UINT*, void** ppv) override {
+        if (ppv) *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE GetDisplayNameOf(PCUITEMID_CHILD, SHGDNF, STRRET*) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetNameOf(HWND, PCUITEMID_CHILD, LPCWSTR, SHGDNF, PITEMID_CHILD* ppidlOut) override {
+        if (ppidlOut) *ppidlOut = nullptr;
+        return E_NOTIMPL;
+    }
+
+    // IShellFolder2
+    HRESULT STDMETHODCALLTYPE GetDefaultSearchGUID(GUID*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnumSearches(IEnumExtraSearch** ppenum) override {
+        if (ppenum) *ppenum = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetDefaultColumn(DWORD, ULONG* pSort, ULONG* pDisplay) override {
+        if (pSort) *pSort = 0;
+        if (pDisplay) *pDisplay = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetDefaultColumnState(UINT, SHCOLSTATEF* pcsFlags) override {
+        if (pcsFlags) *pcsFlags = SHCOLSTATE_TYPE_STR;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetDetailsEx(PCUITEMID_CHILD, const SHCOLUMNID*, VARIANT*) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetDetailsOf(PCUITEMID_CHILD, UINT, SHELLDETAILS*) override {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE MapColumnToSCID(UINT, SHCOLUMNID*) override { return E_NOTIMPL; }
+
+    // IPersist / IPersistFolder / IPersistFolder2
+    HRESULT STDMETHODCALLTYPE GetClassID(CLSID* pClassID) override {
+        if (!pClassID) return E_POINTER;
+        *pClassID = kGuidGettingStarted;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Initialize(PCIDLIST_ABSOLUTE pidl) override {
+        try {
+            ReplacePidl(pidl);
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetCurFolder(PIDLIST_ABSOLUTE* ppidl) override {
+        if (!ppidl) return E_POINTER;
+        *ppidl = m_pidl ? ILCloneFull(m_pidl) : nullptr;
+        return *ppidl ? S_OK : S_FALSE;
+    }
+
+    // IPersistIDList
+    HRESULT STDMETHODCALLTYPE SetIDList(PCIDLIST_ABSOLUTE pidl) override {
+        try {
+            ReplacePidl(pidl);
+            return S_OK;
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetIDList(PIDLIST_ABSOLUTE* ppidl) override {
+        return GetCurFolder(ppidl);
+    }
+
+    // IExplorerPaneVisibility — hide NavPane, Command Bar, Details/Preview/Status/Ribbon panes
+    HRESULT STDMETHODCALLTYPE GetPaneState(REFEXPLORERPANE ep, EXPLORERPANESTATE* peps) override {
+        return GetGettingStartedPaneState(ep, peps);
+    }
+
+    // IFrameLayoutDefinition — supply Win7 frameless FolderLayout (no Command Bar, no NavPane, no Details Pane)
+    HRESULT STDMETHODCALLTYPE GetLayoutDefinition(IUnknown** ppunk) override {
+        try {
+            return CreateGettingStartedLayoutDefinition(ppunk);
+        } catch (...) {
+            if (ppunk) *ppunk = nullptr;
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetPossibleRedirectTarget(REFCLSID, int* piRedirect,
+                                                        PIDLIST_ABSOLUTE* ppidl) override {
+        if (piRedirect) *piRedirect = 0;
+        if (ppidl) *ppidl = nullptr;
+        return S_OK;
+    }
+
+    // IGsFolderType (IFolderType) — identifies Getting Started as a Control Panel virtual folder
+    HRESULT STDMETHODCALLTYPE GetFolderType(GUID* pftid) override {
+        if (!pftid) return E_POINTER;
+        *pftid = kFolderTypeControlPanelCategory;
+        return S_OK;
+    }
+
+    // IObjectWithSite
+    HRESULT STDMETHODCALLTYPE SetSite(IUnknown* pUnkSite) override {
+        if (m_site) m_site->Release();
+        m_site = pUnkSite;
+        if (m_site) m_site->AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** ppvSite) override {
+        if (!ppvSite) return E_POINTER;
+        *ppvSite = nullptr;
+        return m_site ? m_site->QueryInterface(riid, ppvSite) : E_FAIL;
+    }
+};
+
+class CGettingStartedClassFactory final : public IClassFactory {
+    std::atomic<ULONG> m_ref{1};
+
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualGUID(riid, kIidUnknown) || IsEqualGUID(riid, kIidClassFactory)) {
+            *ppv = static_cast<IClassFactory*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppvObject) override {
+        try {
+            if (!ppvObject) return E_POINTER;
+            *ppvObject = nullptr;
+            if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+            auto* folder = new (std::nothrow) CGettingStartedFolder();
+            if (!folder) return E_OUTOFMEMORY;
+            const HRESULT hr = folder->QueryInterface(riid, ppvObject);
+            folder->Release();
+            return hr;
+        } catch (...) {
+            if (ppvObject) *ppvObject = nullptr;
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
+};
+
+// Wraps IOpenControlPanel so `control /name Microsoft.GettingStarted` and
+// `control /name Microsoft.WelcomeCenter` open our view directly instead of
+// hitting Windows 8/10/11's hardcoded deprecation redirect to Control Panel Home.
+class COpenControlPanelWrapper final : public IOpenControlPanel {
+    std::atomic<ULONG> m_ref{1};
+    IOpenControlPanel* m_inner;
+
+    static bool IsGettingStartedName(LPCWSTR pszName) {
+        if (!pszName) return false;
+        return _wcsicmp(pszName, L"Microsoft.WelcomeCenter") == 0 ||
+               _wcsicmp(pszName, L"Microsoft.GettingStarted") == 0;
+    }
+
+public:
+    explicit COpenControlPanelWrapper(IOpenControlPanel* inner) : m_inner(inner) {
+        if (m_inner) m_inner->AddRef();
+    }
+    ~COpenControlPanelWrapper() {
+        if (m_inner) m_inner->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualGUID(riid, kIidUnknown) || IsEqualGUID(riid, kIidOpenControlPanel)) {
+            *ppv = static_cast<IOpenControlPanel*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return m_inner ? m_inner->QueryInterface(riid, ppv) : E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE Open(LPCWSTR pszName, LPCWSTR pszPage, IUnknown* punkSite) override {
+        try {
+            if (IsGettingStartedName(pszName)) {
+                const std::wstring arg = std::wstring(L"shell:") + kControlPanelRootPath;
+                if (LaunchShellTarget(nullptr, L"explorer.exe", arg.c_str())) {
+                    return S_OK;
+                }
+            }
+            return m_inner ? m_inner->Open(pszName, pszPage, punkSite) : E_FAIL;
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetPath(LPCWSTR pszName, LPWSTR pszPath, UINT cchPath) override {
+        try {
+            if (IsGettingStartedName(pszName)) {
+                if (!pszPath || cchPath == 0) return E_INVALIDARG;
+                if (wcslen(kControlPanelRootPath) + 1 > cchPath) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+                wcscpy(pszPath, kControlPanelRootPath);
+                return S_OK;
+            }
+            return m_inner ? m_inner->GetPath(pszName, pszPath, cchPath) : E_FAIL;
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentView(CPVIEW* pView) override {
+        return m_inner ? m_inner->GetCurrentView(pView) : E_FAIL;
+    }
+};
+
+// ============================================================================
+// 9. Virtual Registry & Multi-Layer COM Activation Hooks
+// ============================================================================
+
+namespace vreg {
+
+struct Val {
+    std::wstring name;
+    DWORD type;
+    std::wstring str;
+    DWORD dw;
+};
+
+struct Key {
+    std::wstring relPath;
+    std::vector<Val> values;
+    std::vector<std::wstring> subkeys;
+};
+
+struct Table {
+    std::vector<Key> keys;
+};
+
+static std::mutex g_tableMutex;
+static std::shared_ptr<const Table> g_table;
+
+static std::shared_ptr<const Table> GetTable() {
+    std::lock_guard<std::mutex> lk(g_tableMutex);
+    return g_table;
+}
+
+static void SetTable(std::shared_ptr<const Table> t) {
+    std::lock_guard<std::mutex> lk(g_tableMutex);
+    g_table = std::move(t);
+}
+
+static std::wstring PredefinedName(HKEY h) {
+    if (h == HKEY_CLASSES_ROOT) return L"hkey_classes_root";
+    if (h == HKEY_LOCAL_MACHINE) return L"hkey_local_machine";
+    if (h == HKEY_CURRENT_USER) return L"hkey_current_user";
+    if (h == HKEY_USERS) return L"hkey_users";
+    return {};
+}
+
+static std::wstring JoinPath(const std::wstring& base, LPCWSTR sub) {
+    std::wstring out = base;
+    if (sub && *sub) {
+        std::wstring s = LowerStr(sub);
+        while (!s.empty() && s.front() == L'\\') s.erase(s.begin());
+        while (!s.empty() && s.back() == L'\\') s.pop_back();
+        if (!s.empty()) {
+            if (!out.empty()) out.push_back(L'\\');
+            out += s;
+        }
+    }
+    return out;
+}
+
+static bool ContainsKeywordI(LPCWSTR s) {
+    if (!s || !*s) return false;
+    const std::wstring lo = LowerStr(s);
+    return lo.find(L"cb1b7f8c-c50a-4176-b604-9e24dee8d4d1") != std::wstring::npos ||
+           lo.find(L"controlpanel") != std::wstring::npos ||
+           lo.find(L"namespace") != std::wstring::npos ||
+           lo.find(L"clsid") != std::wstring::npos;
+}
+
+static bool EndsWithKey(const std::wstring& path, const std::wstring& suffix) {
+    if (path.size() < suffix.size()) return false;
+    if (path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+    return path.size() == suffix.size() || path[path.size() - suffix.size() - 1] == L'\\';
+}
+
+static const Key* FindKey(const Table& t, const std::wstring& lowerPath) {
+    if (lowerPath.find(L"wow6432node") != std::wstring::npos) return nullptr;
+    for (const Key& k : t.keys) {
+        if (EndsWithKey(lowerPath, k.relPath)) return &k;
+    }
+    return nullptr;
+}
+
+static const Val* FindValue(const Key& k, LPCWSTR name) {
+    const wchar_t* n = name ? name : L"";
+    for (const Val& v : k.values) {
+        if (_wcsicmp(v.name.c_str(), n) == 0) return &v;
+    }
+    return nullptr;
+}
+
+static bool IsNamespaceParent(const std::wstring& lowerPath) {
+    if (lowerPath.find(L"wow6432node") != std::wstring::npos) return false;
+    if (lowerPath.find(L"hkey_current_user") != std::wstring::npos) return false;
+    if (lowerPath.find(L"hkey_users") != std::wstring::npos) return false;
+    return EndsWithKey(lowerPath, L"controlpanel\\namespace");
+}
+
+static bool IsRelevantRealParentPath(const std::wstring& lowerPath) {
+    if (lowerPath.empty() || lowerPath.find(L"wow6432node") != std::wstring::npos) return false;
+    if (lowerPath.find(L"cb1b7f8c-c50a-4176-b604-9e24dee8d4d1") != std::wstring::npos) return true;
+    return EndsWithKey(lowerPath, L"clsid") ||
+           EndsWithKey(lowerPath, L"classes") ||
+           EndsWithKey(lowerPath, L"controlpanel") ||
+           EndsWithKey(lowerPath, L"controlpanel\\namespace") ||
+           EndsWithKey(lowerPath, L"explorer") ||
+           EndsWithKey(lowerPath, L"explorer\\controlpanel");
+}
+
+struct TrackedHandle {
+    std::wstring path;
+    bool fake = false;
+};
+
+static std::mutex g_handleMutex;
+static std::unordered_map<HKEY, TrackedHandle> g_handles;
+static HKEY g_scratchRoot = nullptr;
+static std::wstring g_scratchPath;
+
+#ifndef REG_MUI_STRING_TRUNCATE
+#define REG_MUI_STRING_TRUNCATE 0x00000001u
+#endif
+
+using RegOpenKeyExW_t     = LSTATUS(WINAPI*)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY);
+using RegOpenKeyW_t       = LSTATUS(WINAPI*)(HKEY, LPCWSTR, PHKEY);
+using RegCreateKeyExW_t   = LSTATUS(WINAPI*)(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD);
+using RegCloseKey_t       = LSTATUS(WINAPI*)(HKEY);
+using RegQueryValueExW_t  = LSTATUS(WINAPI*)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+using RegQueryValueW_t    = LSTATUS(WINAPI*)(HKEY, LPCWSTR, LPWSTR, PLONG);
+using RegGetValueW_t      = LSTATUS(WINAPI*)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
+using RegLoadMUIStringW_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR, LPWSTR, DWORD, LPDWORD, DWORD, LPCWSTR);
+using RegEnumKeyExW_t     = LSTATUS(WINAPI*)(HKEY, DWORD, LPWSTR, LPDWORD, LPDWORD, LPWSTR, LPDWORD, PFILETIME);
+using RegEnumKeyW_t       = LSTATUS(WINAPI*)(HKEY, DWORD, LPWSTR, DWORD);
+using RegEnumValueW_t     = LSTATUS(WINAPI*)(HKEY, DWORD, LPWSTR, LPDWORD, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+using RegQueryInfoKeyW_t  = LSTATUS(WINAPI*)(HKEY, LPWSTR, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, PFILETIME);
+
+static RegOpenKeyExW_t     RegOpenKeyExW_Orig;
+static RegOpenKeyW_t       RegOpenKeyW_Orig;
+static RegCreateKeyExW_t   RegCreateKeyExW_Orig;
+static RegCloseKey_t       RegCloseKey_Orig;
+static RegQueryValueExW_t  RegQueryValueExW_Orig;
+static RegQueryValueW_t    RegQueryValueW_Orig;
+static RegGetValueW_t      RegGetValueW_Orig;
+static RegLoadMUIStringW_t RegLoadMUIStringW_Orig;
+static RegEnumKeyExW_t     RegEnumKeyExW_Orig;
+static RegEnumKeyW_t       RegEnumKeyW_Orig;
+static RegEnumValueW_t     RegEnumValueW_Orig;
+static RegQueryInfoKeyW_t  RegQueryInfoKeyW_Orig;
+
+static void CleanupStaleHives() {
+    const std::wstring dir = StorageDir();
+    if (dir.empty()) return;
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((dir + L"\\vreg-*.hiv*").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            DeleteFileW((dir + L"\\" + fd.cFileName).c_str());
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+}
+
+static HKEY EnsureScratchRootLocked() {
+    if (g_scratchRoot) return g_scratchRoot;
+    const std::wstring dir = StorageDir();
+    if (dir.empty()) return nullptr;
+    EnsureDir(dir);
+    g_scratchPath = dir + L"\\vreg-" + std::to_wstring(GetCurrentProcessId()) + L".hiv";
+    DeleteFileW(g_scratchPath.c_str());
+    HKEY root = nullptr;
+    if (RegLoadAppKeyW(g_scratchPath.c_str(), &root, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) == ERROR_SUCCESS && root) {
+        g_scratchRoot = root;
+        return g_scratchRoot;
+    }
+    return nullptr;
+}
+
+static HKEY NewFakeHandle(const std::wstring& lowerPath) {
+    std::lock_guard<std::mutex> lk(g_handleMutex);
+    HKEY dup = nullptr;
+    if (HKEY root = EnsureScratchRootLocked()) {
+        if (RegOpenKeyExW_Orig(root, nullptr, 0, KEY_READ, &dup) == ERROR_SUCCESS && dup) {
+            g_handles[dup] = {lowerPath, true};
+            return dup;
+        }
+    }
+    // Safe fallback if RegLoadAppKeyW is unavailable in a constrained environment
+    if (RegOpenKeyExW_Orig(HKEY_CURRENT_USER, L"Software", 0, KEY_READ, &dup) == ERROR_SUCCESS && dup) {
+        g_handles[dup] = {lowerPath, true};
+        return dup;
+    }
+    return nullptr;
+}
+
+static void TrackRealHandle(HKEY h, const std::wstring& lowerPath) {
+    if (!h) return;
+    std::lock_guard<std::mutex> lk(g_handleMutex);
+    g_handles[h] = {lowerPath, false};
+}
+
+static bool LookupHandle(HKEY h, std::wstring& path, bool& fake) {
+    if (!h) return false;
+    std::lock_guard<std::mutex> lk(g_handleMutex);
+    auto it = g_handles.find(h);
+    if (it == g_handles.end()) return false;
+    path = it->second.path;
+    fake = it->second.fake;
+    return true;
+}
+
+static void UntrackHandle(HKEY h) {
+    if (!h) return;
+    std::lock_guard<std::mutex> lk(g_handleMutex);
+    g_handles.erase(h);
+}
+
+static void Shutdown() {
+    SetTable(nullptr);
+    HKEY root = nullptr;
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lk(g_handleMutex);
+        g_handles.clear();
+        root = g_scratchRoot;
+        g_scratchRoot = nullptr;
+        path = std::move(g_scratchPath);
+    }
+    if (root && RegCloseKey_Orig) RegCloseKey_Orig(root);
+    if (!path.empty()) {
+        DeleteFileW(path.c_str());
+        DeleteFileW((path + L".LOG1").c_str());
+        DeleteFileW((path + L".LOG2").c_str());
+    }
+}
+
+static std::shared_ptr<const Table> BuildTable(const std::wstring& appIconPath,
+                                               const std::wstring& oobePath,
+                                               Lang lang, int category) {
+    auto t = std::make_shared<Table>();
+    auto S = [](const wchar_t* n, DWORD ty, std::wstring s) -> Val { return {n, ty, std::move(s), 0}; };
+    auto D = [](const wchar_t* n, DWORD d) -> Val { return {n, REG_DWORD, {}, d}; };
+    auto add = [&](std::wstring rel, std::vector<Val> vals, std::vector<std::wstring> subs) {
+        t->keys.push_back({LowerStr(std::move(rel)), std::move(vals), std::move(subs)});
+    };
+
+    const std::wstring dispName = LookupString(lang, 33056u);
+    const std::wstring infoTip  = LookupString(lang, 33057u);
+    const std::wstring applet   = L"clsid\\" + LowerStr(kAppletClsidStr);
+    const std::wstring catStr   = (category == 0) ? L"0" : L"5";
+    const std::wstring iconLoc  = !appIconPath.empty() ? (appIconPath + L",0")
+                                : (!oobePath.empty()   ? (oobePath + L",-120")
+                                                       : L"%SystemRoot%\\System32\\imageres.dll,-27");
+
+    // Pre-localized literal REG_SZ InfoTip on BOTH CLSID and ControlPanel\NameSpace
+    // so Explorer always renders the hover tooltip regardless of which path it queries.
+    std::vector<Val> appletVals = {
+        S(L"", REG_SZ, dispName),
+        S(L"LocalizedString", REG_SZ, dispName),
+        S(L"InfoTip", REG_SZ, infoTip),
+        S(L"System.ApplicationName", REG_SZ, L"Microsoft.WelcomeCenter"),
+        S(L"System.AppUserModel.ID", REG_SZ, L"Microsoft.Windows.WelcomeCenter"),
+        S(L"System.ControlPanel.Category", REG_SZ, catStr),
+        D(L"System.ControlPanel.EnableInSafeMode", 3u),
+        S(L"System.Software.TasksFileUrl", REG_SZ, L"Internal"),
+    };
+    if (category != 0) {
+        appletVals.push_back(D(L"{305CA226-D286-468e-B848-2B2E8E697B74} 2", static_cast<DWORD>(category)));
+    }
+
+    add(applet, std::move(appletVals), {L"DefaultIcon", L"InProcServer32", L"ShellFolder"});
+    add(L"controlpanel\\namespace\\" + LowerStr(kAppletClsidStr),
+        {S(L"", REG_SZ, dispName),
+         S(L"InfoTip", REG_SZ, infoTip)}, {});
+
+    add(applet + L"\\defaulticon", {S(L"", REG_EXPAND_SZ, iconLoc)}, {});
+    // InProcServer32 points to already-loaded shell32.dll (never oobefldr.dll!)
+    // so COM/Shell32 activation is intercepted cleanly without pinning our mod DLL
+    // and without ever loading oobefldr.dll as executable code.
+    add(applet + L"\\inprocserver32",
+        {S(L"", REG_EXPAND_SZ, L"%SystemRoot%\\System32\\shell32.dll"),
+         S(L"ThreadingModel", REG_SZ, L"Apartment")}, {});
+    add(applet + L"\\shellfolder",
+        {D(L"Attributes", 0xA0000004u),
+         S(L"WantsParseDisplayName", REG_SZ, L"")}, {});
+
+    return t;
+}
+
+static void RefreshVirtualTable() {
+    SetTable(BuildTable(GetAppIconPath(), GetOobePath(), CurrentLang(),
+                        g_categoryView.load(std::memory_order_acquire)));
+}
+
+static LSTATUS WriteVal(const Val& v, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData, bool expandEnv) {
+    if (v.type == REG_DWORD) {
+        if (lpType) *lpType = REG_DWORD;
+        const DWORD need = sizeof(DWORD);
+        if (!lpData) {
+            if (lpcbData) *lpcbData = need;
+            return ERROR_SUCCESS;
+        }
+        if (!lpcbData || *lpcbData < need) {
+            if (lpcbData) *lpcbData = need;
+            return ERROR_MORE_DATA;
+        }
+        std::memcpy(lpData, &v.dw, need);
+        *lpcbData = need;
+        return ERROR_SUCCESS;
+    }
+
+    std::wstring s = v.str;
+    DWORD outType = v.type;
+    if (expandEnv && v.type == REG_EXPAND_SZ) {
+        const DWORD req = ExpandEnvironmentStringsW(s.c_str(), nullptr, 0);
+        if (req > 0) {
+            std::wstring exp(req, L'\0');
+            const DWORD got = ExpandEnvironmentStringsW(s.c_str(), exp.data(), req);
+            if (got > 0) {
+                if (!exp.empty() && exp.back() == L'\0') exp.pop_back();
+                s = std::move(exp);
+                outType = REG_SZ;
+            }
+        }
+    }
+    if (lpType) *lpType = outType;
+    const DWORD need = static_cast<DWORD>((s.size() + 1u) * sizeof(wchar_t));
+    if (!lpData) {
+        if (lpcbData) *lpcbData = need;
+        return ERROR_SUCCESS;
+    }
+    if (!lpcbData || *lpcbData < need) {
+        if (lpcbData) *lpcbData = need;
+        return ERROR_MORE_DATA;
+    }
+    std::memcpy(lpData, s.c_str(), need);
+    *lpcbData = need;
+    return ERROR_SUCCESS;
+}
+
+static bool NamespaceChildExistsReal(HKEY hKey) {
+    HKEY sub = nullptr;
+    if (RegOpenKeyExW_Orig(hKey, kAppletClsidStr, 0, KEY_READ, &sub) == ERROR_SUCCESS && sub) {
+        RegCloseKey_Orig(sub);
+        return true;
+    }
+    return false;
+}
+
+static std::wstring QueryRealKeyPath(HKEY hKey) {
+    using NtQueryKey_t = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static NtQueryKey_t pNtQueryKey = []() -> NtQueryKey_t {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        return nt ? reinterpret_cast<NtQueryKey_t>(reinterpret_cast<void*>(GetProcAddress(nt, "NtQueryKey"))) : nullptr;
+    }();
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(hKey);
+    if (!pNtQueryKey || raw == 0 || (raw & 1u) != 0 ||
+        (raw >= 0x80000000u && raw <= 0x800000FFu)) {
+        return {};
+    }
+    HANDLE kernelH = reinterpret_cast<HANDLE>(raw & ~static_cast<uintptr_t>(2u));
+    alignas(8) uint8_t buf[1024];
+    ULONG retLen = 0;
+    if (pNtQueryKey(kernelH, 3u, buf, sizeof(buf), &retLen) != 0) return {};
+    const ULONG nameBytes = *reinterpret_cast<const ULONG*>(buf);
+    if (nameBytes < 2u || sizeof(ULONG) + nameBytes > sizeof(buf)) return {};
+    std::wstring ntPath(reinterpret_cast<const wchar_t*>(buf + sizeof(ULONG)), nameBytes / sizeof(wchar_t));
+    ntPath = LowerStr(std::move(ntPath));
+    if (ntPath.rfind(L"\\registry\\machine\\", 0) == 0) return L"hkey_local_machine\\" + ntPath.substr(18);
+    if (ntPath.rfind(L"\\registry\\user\\", 0) == 0)    return L"hkey_users\\" + ntPath.substr(15);
+    return ntPath;
+}
+
+static LSTATUS HandleOpen(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult) {
+    if (g_shuttingDown.load(std::memory_order_acquire) || (samDesired & KEY_WOW64_32KEY) || !phkResult) {
+        return RegOpenKeyExW_Orig(hKey, lpSubKey, ulOptions, samDesired, phkResult);
+    }
+    std::wstring basePath;
+    bool baseFake = false;
+    const bool tracked = LookupHandle(hKey, basePath, baseFake);
+    if (!tracked) basePath = PredefinedName(hKey);
+
+    if (tracked || ContainsKeywordI(lpSubKey)) {
+        if (!tracked && basePath.empty() && hKey) {
+            basePath = QueryRealKeyPath(hKey);
+            if (IsRelevantRealParentPath(basePath)) TrackRealHandle(hKey, basePath);
+        }
+        const std::wstring full = JoinPath(basePath, lpSubKey);
+        const auto table = GetTable();
+        if (table && FindKey(*table, full)) {
+            HKEY fakeH = NewFakeHandle(full);
+            if (fakeH) {
+                *phkResult = fakeH;
+                return ERROR_SUCCESS;
+            }
+        }
+        if (baseFake) {
+            *phkResult = nullptr;
+            return ERROR_FILE_NOT_FOUND;
+        }
+
+        HKEY realOut = nullptr;
+        const LSTATUS st = RegOpenKeyExW_Orig(hKey, lpSubKey, ulOptions, samDesired, &realOut);
+        if (st == ERROR_SUCCESS && realOut) {
+            std::wstring trackPath = full;
+            if (!tracked && basePath.empty()) {
+                const std::wstring canonical = QueryRealKeyPath(realOut);
+                if (!canonical.empty()) trackPath = canonical;
+            }
+            if (IsRelevantRealParentPath(trackPath)) {
+                TrackRealHandle(realOut, trackPath);
+            }
+            *phkResult = realOut;
+        } else {
+            *phkResult = nullptr;
+        }
+        return st;
+    }
+    return RegOpenKeyExW_Orig(hKey, lpSubKey, ulOptions, samDesired, phkResult);
+}
+
+static LSTATUS WINAPI RegOpenKeyExW_Hook(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult) {
+    try { return HandleOpen(hKey, lpSubKey, ulOptions, samDesired, phkResult); }
+    catch (...) { return RegOpenKeyExW_Orig(hKey, lpSubKey, ulOptions, samDesired, phkResult); }
+}
+
+static LSTATUS WINAPI RegOpenKeyW_Hook(HKEY hKey, LPCWSTR lpSubKey, PHKEY phkResult) {
+    try {
+        if (g_shuttingDown.load(std::memory_order_acquire) || !phkResult) {
+            return RegOpenKeyW_Orig(hKey, lpSubKey, phkResult);
+        }
+        std::wstring basePath;
+        bool baseFake = false;
+        const bool tracked = LookupHandle(hKey, basePath, baseFake);
+        if (tracked || ContainsKeywordI(lpSubKey)) {
+            return HandleOpen(hKey, lpSubKey, 0, MAXIMUM_ALLOWED, phkResult);
+        }
+    } catch (...) {}
+    return RegOpenKeyW_Orig(hKey, lpSubKey, phkResult);
+}
+
+static LSTATUS WINAPI RegCreateKeyExW_Hook(HKEY hKey, LPCWSTR lpSubKey, DWORD reserved, LPWSTR lpClass,
+                                           DWORD dwOptions, REGSAM samDesired, LPSECURITY_ATTRIBUTES lpSec,
+                                           PHKEY phkResult, LPDWORD lpdwDisp) {
+    try {
+        if (!g_shuttingDown.load(std::memory_order_acquire) &&
+            !(samDesired & KEY_WOW64_32KEY) && phkResult) {
+            std::wstring basePath;
+            bool baseFake = false;
+            const bool tracked = LookupHandle(hKey, basePath, baseFake);
+            if (!tracked) basePath = PredefinedName(hKey);
+            if (tracked || ContainsKeywordI(lpSubKey)) {
+                if (!tracked && basePath.empty() && hKey) {
+                    basePath = QueryRealKeyPath(hKey);
+                    if (IsRelevantRealParentPath(basePath)) TrackRealHandle(hKey, basePath);
+                }
+                const std::wstring full = JoinPath(basePath, lpSubKey);
+                const auto table = GetTable();
+                if (table && FindKey(*table, full)) {
+                    HKEY fakeH = NewFakeHandle(full);
+                    if (fakeH) {
+                        *phkResult = fakeH;
+                        if (lpdwDisp) *lpdwDisp = REG_OPENED_EXISTING_KEY;
+                        return ERROR_SUCCESS;
+                    }
+                }
+                if (baseFake) {
+                    *phkResult = nullptr;
+                    return ERROR_ACCESS_DENIED;
+                }
+            }
+        }
+    } catch (...) {}
+    return RegCreateKeyExW_Orig(hKey, lpSubKey, reserved, lpClass, dwOptions, samDesired, lpSec, phkResult, lpdwDisp);
+}
+
+static LSTATUS WINAPI RegCloseKey_Hook(HKEY hKey) {
+    try { UntrackHandle(hKey); } catch (...) {}
+    return RegCloseKey_Orig(hKey);
+}
+
+static LSTATUS WINAPI RegQueryValueExW_Hook(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved,
+                                            LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData) {
+    try {
+        std::wstring path;
+        bool fake = false;
+        if (LookupHandle(hKey, path, fake) && fake) {
+            const auto table = GetTable();
+            const Key* k = table ? FindKey(*table, path) : nullptr;
+            if (!k) return ERROR_FILE_NOT_FOUND;
+            const Val* v = FindValue(*k, lpValueName);
+            if (!v) return ERROR_FILE_NOT_FOUND;
+            return WriteVal(*v, lpType, lpData, lpcbData, false);
+        }
+    } catch (...) {}
+    return RegQueryValueExW_Orig(hKey, lpValueName, lpReserved, lpType, lpData, lpcbData);
+}
+
+static LSTATUS WINAPI RegQueryValueW_Hook(HKEY hKey, LPCWSTR lpSubKey, LPWSTR lpData, PLONG lpcbData) {
+    try {
+        std::wstring basePath;
+        bool fake = false;
+        const bool tracked = LookupHandle(hKey, basePath, fake);
+        if (!tracked) basePath = PredefinedName(hKey);
+        if (tracked || ContainsKeywordI(lpSubKey)) {
+            const std::wstring full = JoinPath(basePath, lpSubKey);
+            const auto table = GetTable();
+            const Key* k = table ? FindKey(*table, full) : nullptr;
+            if (k) {
+                const Val* v = FindValue(*k, L"");
+                if (!v) return ERROR_FILE_NOT_FOUND;
+                DWORD cb = (lpcbData && *lpcbData > 0) ? static_cast<DWORD>(*lpcbData) : 0u;
+                const LSTATUS st = WriteVal(*v, nullptr, reinterpret_cast<LPBYTE>(lpData), &cb, false);
+                if (lpcbData) *lpcbData = static_cast<LONG>(cb);
+                return st;
+            }
+            if (fake) return ERROR_FILE_NOT_FOUND;
+        }
+    } catch (...) {}
+    return RegQueryValueW_Orig(hKey, lpSubKey, lpData, lpcbData);
+}
+
+static LSTATUS WINAPI RegGetValueW_Hook(HKEY hKey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+                                        LPDWORD pdwType, PVOID pvData, LPDWORD pcbData) {
+    try {
+        std::wstring basePath;
+        bool fake = false;
+        const bool tracked = LookupHandle(hKey, basePath, fake);
+        if (!tracked) basePath = PredefinedName(hKey);
+        if (tracked || ContainsKeywordI(lpSubKey)) {
+            if (!tracked && basePath.empty() && hKey) {
+                basePath = QueryRealKeyPath(hKey);
+                if (!basePath.empty()) TrackRealHandle(hKey, basePath);
+            }
+            const std::wstring full = JoinPath(basePath, lpSubKey);
+            const auto table = GetTable();
+            const Key* k = table ? FindKey(*table, full) : nullptr;
+            if (k) {
+                const Val* v = FindValue(*k, lpValue);
+                if (!v) return ERROR_FILE_NOT_FOUND;
+                const bool expand = (dwFlags & RRF_NOEXPAND) == 0;
+                return WriteVal(*v, pdwType, static_cast<LPBYTE>(pvData), pcbData, expand);
+            }
+            if (fake) return ERROR_FILE_NOT_FOUND;
+        }
+    } catch (...) {}
+    return RegGetValueW_Orig(hKey, lpSubKey, lpValue, dwFlags, pdwType, pvData, pcbData);
+}
+
+static LSTATUS WINAPI RegLoadMUIStringW_Hook(HKEY hKey, LPCWSTR pszValue, LPWSTR pszOutBuf,
+                                             DWORD cbOutBuf, LPDWORD pcbData, DWORD Flags, LPCWSTR pszDirectory) {
+    try {
+        std::wstring path;
+        bool fake = false;
+        if (LookupHandle(hKey, path, fake) && fake) {
+            const auto table = GetTable();
+            const Key* k = table ? FindKey(*table, path) : nullptr;
+            if (!k) return ERROR_FILE_NOT_FOUND;
+            const Val* v = FindValue(*k, pszValue);
+            if (!v || (v->type != REG_SZ && v->type != REG_EXPAND_SZ)) return ERROR_FILE_NOT_FOUND;
+
+            const std::wstring& resolved = v->str;
+            const DWORD needBytes = static_cast<DWORD>((resolved.size() + 1u) * sizeof(wchar_t));
+            if (pcbData) *pcbData = needBytes;
+            if (!pszOutBuf || cbOutBuf == 0) return ERROR_MORE_DATA;
+            if (cbOutBuf < needBytes) {
+                if (Flags & REG_MUI_STRING_TRUNCATE) {
+                    const size_t maxChars = cbOutBuf / sizeof(wchar_t);
+                    if (maxChars > 0) {
+                        wcsncpy(pszOutBuf, resolved.c_str(), maxChars - 1);
+                        pszOutBuf[maxChars - 1] = L'\0';
+                    }
+                    return ERROR_SUCCESS;
+                }
+                return ERROR_MORE_DATA;
+            }
+            std::memcpy(pszOutBuf, resolved.c_str(), needBytes);
+            return ERROR_SUCCESS;
+        }
+    } catch (...) {}
+    return RegLoadMUIStringW_Orig(hKey, pszValue, pszOutBuf, cbOutBuf, pcbData, Flags, pszDirectory);
+}
+
+static LSTATUS WINAPI RegEnumValueW_Hook(HKEY hKey, DWORD dwIndex, LPWSTR lpValueName, LPDWORD lpcchValueName,
+                                         LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData) {
+    try {
+        std::wstring path;
+        bool fake = false;
+        if (LookupHandle(hKey, path, fake) && fake) {
+            const auto table = GetTable();
+            const Key* k = table ? FindKey(*table, path) : nullptr;
+            if (!k || dwIndex >= k->values.size()) return ERROR_NO_MORE_ITEMS;
+            const Val& v = k->values[dwIndex];
+            if (!lpcchValueName) return ERROR_INVALID_PARAMETER;
+            if (*lpcchValueName <= v.name.size()) {
+                *lpcchValueName = static_cast<DWORD>(v.name.size() + 1u);
+                return ERROR_MORE_DATA;
+            }
+            if (lpValueName) std::memcpy(lpValueName, v.name.c_str(), (v.name.size() + 1u) * sizeof(wchar_t));
+            *lpcchValueName = static_cast<DWORD>(v.name.size());
+            if (lpData || lpcbData || lpType) {
+                return WriteVal(v, lpType, lpData, lpcbData, false);
+            }
+            return ERROR_SUCCESS;
+        }
+    } catch (...) {}
+    return RegEnumValueW_Orig(hKey, dwIndex, lpValueName, lpcchValueName, lpReserved, lpType, lpData, lpcbData);
+}
+
+static LSTATUS WINAPI RegEnumKeyExW_Hook(HKEY hKey, DWORD dwIndex, LPWSTR lpName, LPDWORD lpcchName,
+                                         LPDWORD lpReserved, LPWSTR lpClass, LPDWORD lpcchClass, PFILETIME lpftLastWriteTime) {
+    try {
+        std::wstring path;
+        bool fake = false;
+        if (LookupHandle(hKey, path, fake)) {
+            if (fake) {
+                const auto table = GetTable();
+                const Key* k = table ? FindKey(*table, path) : nullptr;
+                if (!k || dwIndex >= k->subkeys.size()) return ERROR_NO_MORE_ITEMS;
+                const std::wstring& name = k->subkeys[dwIndex];
+                if (!lpcchName) return ERROR_INVALID_PARAMETER;
+                if (*lpcchName <= name.size()) {
+                    *lpcchName = static_cast<DWORD>(name.size() + 1u);
+                    return ERROR_MORE_DATA;
+                }
+                if (lpName) std::memcpy(lpName, name.c_str(), (name.size() + 1u) * sizeof(wchar_t));
+                *lpcchName = static_cast<DWORD>(name.size());
+                if (lpcchClass) *lpcchClass = 0;
+                if (lpftLastWriteTime) std::memset(lpftLastWriteTime, 0, sizeof(FILETIME));
+                return ERROR_SUCCESS;
+            }
+            if (IsNamespaceParent(path) && GetTable()) {
+                const std::wstring livePath = QueryRealKeyPath(hKey);
+                if (!livePath.empty() && !IsNamespaceParent(livePath)) {
+                    UntrackHandle(hKey);
+                } else {
+                    DWORD realCount = 0;
+                    if (RegQueryInfoKeyW_Orig(hKey, nullptr, nullptr, nullptr, &realCount, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+                        if (dwIndex == realCount && !NamespaceChildExistsReal(hKey)) {
+                            const size_t len = wcslen(kAppletClsidStr);
+                            if (!lpcchName) return ERROR_INVALID_PARAMETER;
+                            if (*lpcchName <= len) {
+                                *lpcchName = static_cast<DWORD>(len + 1u);
+                                return ERROR_MORE_DATA;
+                            }
+                            if (lpName) std::memcpy(lpName, kAppletClsidStr, (len + 1u) * sizeof(wchar_t));
+                            *lpcchName = static_cast<DWORD>(len);
+                            if (lpcchClass) *lpcchClass = 0;
+                            if (lpftLastWriteTime) std::memset(lpftLastWriteTime, 0, sizeof(FILETIME));
+                            return ERROR_SUCCESS;
+                        }
+                        if (dwIndex > realCount) return ERROR_NO_MORE_ITEMS;
+                    }
+                }
+            }
+        }
+    } catch (...) {}
+    return RegEnumKeyExW_Orig(hKey, dwIndex, lpName, lpcchName, lpReserved, lpClass, lpcchClass, lpftLastWriteTime);
+}
+
+static LSTATUS WINAPI RegEnumKeyW_Hook(HKEY hKey, DWORD dwIndex, LPWSTR lpName, DWORD cchName) {
+    try {
+        DWORD cch = cchName;
+        return RegEnumKeyExW_Hook(hKey, dwIndex, lpName, &cch, nullptr, nullptr, nullptr, nullptr);
+    } catch (...) {
+        return RegEnumKeyW_Orig(hKey, dwIndex, lpName, cchName);
+    }
+}
+
+static LSTATUS WINAPI RegQueryInfoKeyW_Hook(HKEY hKey, LPWSTR lpClass, LPDWORD lpcchClass, LPDWORD lpReserved,
+                                            LPDWORD lpcSubKeys, LPDWORD lpcbMaxSubKeyLen, LPDWORD lpcbMaxClassLen,
+                                            LPDWORD lpcValues, LPDWORD lpcbMaxValueNameLen, LPDWORD lpcbMaxValueLen,
+                                            LPDWORD lpcbSecurityDescriptor, PFILETIME lpftLastWriteTime) {
+    try {
+        std::wstring path;
+        bool fake = false;
+        if (LookupHandle(hKey, path, fake)) {
+            if (fake) {
+                const auto table = GetTable();
+                const Key* k = table ? FindKey(*table, path) : nullptr;
+                if (!k) return ERROR_FILE_NOT_FOUND;
+                if (lpcchClass) *lpcchClass = 0;
+                if (lpcSubKeys) *lpcSubKeys = static_cast<DWORD>(k->subkeys.size());
+                if (lpcbMaxSubKeyLen) {
+                    DWORD m = 0;
+                    for (const auto& s : k->subkeys) m = std::max(m, static_cast<DWORD>(s.size()));
+                    *lpcbMaxSubKeyLen = m;
+                }
+                if (lpcbMaxClassLen) *lpcbMaxClassLen = 0;
+                if (lpcValues) *lpcValues = static_cast<DWORD>(k->values.size());
+                if (lpcbMaxValueNameLen) {
+                    DWORD m = 0;
+                    for (const auto& v : k->values) m = std::max(m, static_cast<DWORD>(v.name.size()));
+                    *lpcbMaxValueNameLen = m;
+                }
+                if (lpcbMaxValueLen) {
+                    DWORD m = 0;
+                    for (const auto& v : k->values) {
+                        const DWORD bytes = (v.type == REG_DWORD) ? sizeof(DWORD)
+                                                                  : static_cast<DWORD>((v.str.size() + 1u) * sizeof(wchar_t));
+                        m = std::max(m, bytes);
+                    }
+                    *lpcbMaxValueLen = m;
+                }
+                if (lpcbSecurityDescriptor) *lpcbSecurityDescriptor = 0;
+                if (lpftLastWriteTime) std::memset(lpftLastWriteTime, 0, sizeof(FILETIME));
+                return ERROR_SUCCESS;
+            }
+            if (IsNamespaceParent(path) && GetTable()) {
+                const std::wstring livePath = QueryRealKeyPath(hKey);
+                if (!livePath.empty() && !IsNamespaceParent(livePath)) {
+                    UntrackHandle(hKey);
+                } else {
+                    const LSTATUS st = RegQueryInfoKeyW_Orig(
+                        hKey, lpClass, lpcchClass, lpReserved, lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen,
+                        lpcValues, lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor, lpftLastWriteTime);
+                    if (st == ERROR_SUCCESS && !NamespaceChildExistsReal(hKey)) {
+                        if (lpcSubKeys) *lpcSubKeys += 1u;
+                        if (lpcbMaxSubKeyLen) {
+                            *lpcbMaxSubKeyLen = std::max(*lpcbMaxSubKeyLen, static_cast<DWORD>(wcslen(kAppletClsidStr)));
+                        }
+                    }
+                    return st;
+                }
+            }
+        }
+    } catch (...) {}
+    return RegQueryInfoKeyW_Orig(hKey, lpClass, lpcchClass, lpReserved, lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen,
+                                 lpcValues, lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor, lpftLastWriteTime);
+}
+
+// ---- Multi-Layer COM Interception ----
+// Covers CoCreateInstance, CoCreateInstanceEx, CoGetClassObject (combase & ole32),
+// SHCoCreateInstance (shell32), and shell32!DllGetClassObject so EVERY Explorer and
+// Control Panel activation path receives our CGettingStartedFolder cleanly.
+
+using CoCreateInstance_t   = HRESULT(WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+using CoCreateInstanceEx_t = HRESULT(WINAPI*)(REFCLSID, IUnknown*, DWORD, COSERVERINFO*, DWORD, MULTI_QI*);
+using CoGetClassObject_t   = HRESULT(WINAPI*)(REFCLSID, DWORD, LPVOID, REFIID, LPVOID*);
+using SHCoCreateInstance_t = HRESULT(STDAPICALLTYPE*)(LPCWSTR, const CLSID*, IUnknown*, REFIID, void**);
+using DllGetClassObject_t  = HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, LPVOID*);
+
+static CoCreateInstance_t   CoCreateInstanceCombase_Orig;
+static CoCreateInstance_t   CoCreateInstanceOle32_Orig;
+static CoCreateInstanceEx_t CoCreateInstanceExCombase_Orig;
+static CoCreateInstanceEx_t CoCreateInstanceExOle32_Orig;
+static CoGetClassObject_t   CoGetClassObjectCombase_Orig;
+static CoGetClassObject_t   CoGetClassObjectOle32_Orig;
+static SHCoCreateInstance_t SHCoCreateInstance_Orig;
+static DllGetClassObject_t  Shell32DllGetClassObject_Orig;
+
+static HRESULT ServeGettingStartedClassObject(REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    auto* factory = new (std::nothrow) CGettingStartedClassFactory();
+    if (!factory) return E_OUTOFMEMORY;
+    const HRESULT hr = factory->QueryInterface(riid, ppv);
+    factory->Release();
+    return hr;
+}
+
+static HRESULT ServeGettingStartedInstance(IUnknown* outer, REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (outer) return CLASS_E_NOAGGREGATION;
+    auto* folder = new (std::nothrow) CGettingStartedFolder();
+    if (!folder) return E_OUTOFMEMORY;
+    const HRESULT hr = folder->QueryInterface(riid, ppv);
+    folder->Release();
+    return hr;
+}
+
+static HRESULT HandleCoCreateInstance(REFCLSID rclsid, LPUNKNOWN outer, DWORD ctx, REFIID riid, LPVOID* ppv,
+                                      CoCreateInstance_t orig) {
+    try {
+        if (g_shuttingDown.load(std::memory_order_acquire)) {
+            return orig(rclsid, outer, ctx, riid, ppv);
+        }
+        if (ppv && GetTable() && IsEqualGUID(rclsid, kGuidGettingStarted)) {
+            return ServeGettingStartedInstance(outer, riid, ppv);
+        }
+        static thread_local bool t_inOpenCpWrap = false;
+        if (!t_inOpenCpWrap && !outer && ppv && GetTable() &&
+            IsEqualGUID(rclsid, kGuidOpenControlPanel) &&
+            IsEqualGUID(riid, kIidOpenControlPanel)) {
+            t_inOpenCpWrap = true;
+            IOpenControlPanel* raw = nullptr;
+            const HRESULT hr = orig(rclsid, outer, ctx, riid, reinterpret_cast<void**>(&raw));
+            t_inOpenCpWrap = false;
+            if (SUCCEEDED(hr) && raw) {
+                *ppv = new (std::nothrow) COpenControlPanelWrapper(raw);
+                raw->Release();
+                return *ppv ? S_OK : E_OUTOFMEMORY;
+            }
+            return hr;
+        }
+    } catch (...) {}
+    return orig(rclsid, outer, ctx, riid, ppv);
+}
+
+static HRESULT HandleCoCreateInstanceEx(REFCLSID rclsid, IUnknown* outer, DWORD ctx, COSERVERINFO* si,
+                                        DWORD count, MULTI_QI* results, CoCreateInstanceEx_t orig) {
+    try {
+        if (!g_shuttingDown.load(std::memory_order_acquire) &&
+            results && count > 0 && GetTable() && IsEqualGUID(rclsid, kGuidGettingStarted)) {
+            if (outer) return CLASS_E_NOAGGREGATION;
+            auto* folder = new (std::nothrow) CGettingStartedFolder();
+            if (!folder) return E_OUTOFMEMORY;
+            DWORD ok = 0;
+            for (DWORD i = 0; i < count; ++i) {
+                results[i].pItf = nullptr;
+                results[i].hr = results[i].pIID
+                                    ? folder->QueryInterface(*results[i].pIID, reinterpret_cast<void**>(&results[i].pItf))
+                                    : E_POINTER;
+                if (SUCCEEDED(results[i].hr)) ++ok;
+            }
+            folder->Release();
+            if (ok == count) return S_OK;
+            return ok > 0 ? CO_S_NOTALLINTERFACES : E_NOINTERFACE;
+        }
+    } catch (...) {}
+    return orig(rclsid, outer, ctx, si, count, results);
+}
+
+static HRESULT HandleCoGetClassObject(REFCLSID rclsid, DWORD ctx, LPVOID si, REFIID riid, LPVOID* ppv,
+                                      CoGetClassObject_t orig) {
+    try {
+        if (!g_shuttingDown.load(std::memory_order_acquire) &&
+            ppv && !si && GetTable() && IsEqualGUID(rclsid, kGuidGettingStarted)) {
+            return ServeGettingStartedClassObject(riid, ppv);
+        }
+    } catch (...) {}
+    return orig(rclsid, ctx, si, riid, ppv);
+}
+
+static HRESULT WINAPI CoCreateInstanceCombase_Hook(REFCLSID c, LPUNKNOWN o, DWORD ctx, REFIID r, LPVOID* p) {
+    return HandleCoCreateInstance(c, o, ctx, r, p, CoCreateInstanceCombase_Orig);
+}
+static HRESULT WINAPI CoCreateInstanceOle32_Hook(REFCLSID c, LPUNKNOWN o, DWORD ctx, REFIID r, LPVOID* p) {
+    return HandleCoCreateInstance(c, o, ctx, r, p, CoCreateInstanceOle32_Orig);
+}
+static HRESULT WINAPI CoCreateInstanceExCombase_Hook(REFCLSID c, IUnknown* o, DWORD ctx, COSERVERINFO* si, DWORD n, MULTI_QI* q) {
+    return HandleCoCreateInstanceEx(c, o, ctx, si, n, q, CoCreateInstanceExCombase_Orig);
+}
+static HRESULT WINAPI CoCreateInstanceExOle32_Hook(REFCLSID c, IUnknown* o, DWORD ctx, COSERVERINFO* si, DWORD n, MULTI_QI* q) {
+    return HandleCoCreateInstanceEx(c, o, ctx, si, n, q, CoCreateInstanceExOle32_Orig);
+}
+static HRESULT WINAPI CoGetClassObjectCombase_Hook(REFCLSID c, DWORD ctx, LPVOID si, REFIID r, LPVOID* p) {
+    return HandleCoGetClassObject(c, ctx, si, r, p, CoGetClassObjectCombase_Orig);
+}
+static HRESULT WINAPI CoGetClassObjectOle32_Hook(REFCLSID c, DWORD ctx, LPVOID si, REFIID r, LPVOID* p) {
+    return HandleCoGetClassObject(c, ctx, si, r, p, CoGetClassObjectOle32_Orig);
+}
+
+static HRESULT STDAPICALLTYPE SHCoCreateInstance_Hook(LPCWSTR pszCLSID, const CLSID* pclsid,
+                                                      IUnknown* pUnkOuter, REFIID riid, void** ppv) {
+    try {
+        if (!g_shuttingDown.load(std::memory_order_acquire) && ppv && GetTable()) {
+            bool match = false;
+            if (pclsid && IsEqualGUID(*pclsid, kGuidGettingStarted)) {
+                match = true;
+            } else if (pszCLSID && _wcsicmp(pszCLSID, kAppletClsidStr) == 0) {
+                match = true;
+            }
+            if (match) {
+                return ServeGettingStartedInstance(pUnkOuter, riid, ppv);
+            }
+        }
+    } catch (...) {}
+    return SHCoCreateInstance_Orig(pszCLSID, pclsid, pUnkOuter, riid, ppv);
+}
+
+static HRESULT STDAPICALLTYPE Shell32DllGetClassObject_Hook(REFCLSID rclsid, REFIID riid, LPVOID* ppv) {
+    try {
+        if (!g_shuttingDown.load(std::memory_order_acquire) &&
+            ppv && GetTable() && IsEqualGUID(rclsid, kGuidGettingStarted)) {
+            return ServeGettingStartedClassObject(riid, ppv);
+        }
+    } catch (...) {}
+    return Shell32DllGetClassObject_Orig(rclsid, riid, ppv);
+}
+
+static void* FindRegExport(const char* name) {
+    if (HMODULE kb = GetModuleHandleW(L"kernelbase.dll")) {
+        if (void* p = reinterpret_cast<void*>(GetProcAddress(kb, name))) return p;
+    }
+    HMODULE adv = GetModuleHandleW(L"advapi32.dll");
+    if (!adv) adv = LoadLibraryExW(L"advapi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return adv ? reinterpret_cast<void*>(GetProcAddress(adv, name)) : nullptr;
+}
+
+static bool InstallHooks() {
+    struct HookDef { const char* name; void* hook; void** orig; bool required; };
+    const HookDef hooks[] = {
+        {"RegOpenKeyExW",     reinterpret_cast<void*>(RegOpenKeyExW_Hook),     reinterpret_cast<void**>(&RegOpenKeyExW_Orig),     true},
+        {"RegOpenKeyW",       reinterpret_cast<void*>(RegOpenKeyW_Hook),       reinterpret_cast<void**>(&RegOpenKeyW_Orig),       false},
+        {"RegCreateKeyExW",   reinterpret_cast<void*>(RegCreateKeyExW_Hook),   reinterpret_cast<void**>(&RegCreateKeyExW_Orig),   true},
+        {"RegCloseKey",       reinterpret_cast<void*>(RegCloseKey_Hook),       reinterpret_cast<void**>(&RegCloseKey_Orig),       true},
+        {"RegQueryValueExW",  reinterpret_cast<void*>(RegQueryValueExW_Hook),  reinterpret_cast<void**>(&RegQueryValueExW_Orig),  true},
+        {"RegQueryValueW",    reinterpret_cast<void*>(RegQueryValueW_Hook),    reinterpret_cast<void**>(&RegQueryValueW_Orig),    false},
+        {"RegGetValueW",      reinterpret_cast<void*>(RegGetValueW_Hook),      reinterpret_cast<void**>(&RegGetValueW_Orig),      true},
+        {"RegLoadMUIStringW", reinterpret_cast<void*>(RegLoadMUIStringW_Hook), reinterpret_cast<void**>(&RegLoadMUIStringW_Orig), false},
+        {"RegEnumValueW",     reinterpret_cast<void*>(RegEnumValueW_Hook),     reinterpret_cast<void**>(&RegEnumValueW_Orig),     false},
+        {"RegEnumKeyExW",     reinterpret_cast<void*>(RegEnumKeyExW_Hook),     reinterpret_cast<void**>(&RegEnumKeyExW_Orig),     true},
+        {"RegEnumKeyW",       reinterpret_cast<void*>(RegEnumKeyW_Hook),       reinterpret_cast<void**>(&RegEnumKeyW_Orig),       true},
+        {"RegQueryInfoKeyW",  reinterpret_cast<void*>(RegQueryInfoKeyW_Hook),  reinterpret_cast<void**>(&RegQueryInfoKeyW_Orig),  true},
+    };
+    for (const HookDef& h : hooks) {
+        void* target = FindRegExport(h.name);
+        if (!target || !Wh_SetFunctionHook(target, h.hook, h.orig)) {
+            if (!h.required) continue;
+            Wh_Log(L"Failed to hook %S", h.name);
+            return false;
+        }
+    }
+
+    HMODULE combase = GetModuleHandleW(L"combase.dll");
+    if (!combase) combase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE ole32 = GetModuleHandleW(L"ole32.dll");
+    if (!ole32) ole32 = LoadLibraryExW(L"ole32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+    if (!shell32) shell32 = LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+
+    auto hookOpt = [](HMODULE m, const char* fn, void* hk, void** orig, void* skipIfEq = nullptr) -> void* {
+        void* p = m ? reinterpret_cast<void*>(GetProcAddress(m, fn)) : nullptr;
+        if (p && p != skipIfEq) Wh_SetFunctionHook(p, hk, orig);
+        return p;
+    };
+
+    void* pCci = hookOpt(combase, "CoCreateInstance",
+                         reinterpret_cast<void*>(CoCreateInstanceCombase_Hook),
+                         reinterpret_cast<void**>(&CoCreateInstanceCombase_Orig));
+    hookOpt(ole32, "CoCreateInstance",
+            reinterpret_cast<void*>(CoCreateInstanceOle32_Hook),
+            reinterpret_cast<void**>(&CoCreateInstanceOle32_Orig), pCci);
+
+    void* pCciEx = hookOpt(combase, "CoCreateInstanceEx",
+                           reinterpret_cast<void*>(CoCreateInstanceExCombase_Hook),
+                           reinterpret_cast<void**>(&CoCreateInstanceExCombase_Orig));
+    hookOpt(ole32, "CoCreateInstanceEx",
+            reinterpret_cast<void*>(CoCreateInstanceExOle32_Hook),
+            reinterpret_cast<void**>(&CoCreateInstanceExOle32_Orig), pCciEx);
+
+    void* pGco = hookOpt(combase, "CoGetClassObject",
+                         reinterpret_cast<void*>(CoGetClassObjectCombase_Hook),
+                         reinterpret_cast<void**>(&CoGetClassObjectCombase_Orig));
+    hookOpt(ole32, "CoGetClassObject",
+            reinterpret_cast<void*>(CoGetClassObjectOle32_Hook),
+            reinterpret_cast<void**>(&CoGetClassObjectOle32_Orig), pGco);
+
+    hookOpt(shell32, "SHCoCreateInstance",
+            reinterpret_cast<void*>(SHCoCreateInstance_Hook),
+            reinterpret_cast<void**>(&SHCoCreateInstance_Orig));
+    hookOpt(shell32, "DllGetClassObject",
+            reinterpret_cast<void*>(Shell32DllGetClassObject_Hook),
+            reinterpret_cast<void**>(&Shell32DllGetClassObject_Orig));
+
+    if (g_role == ProcessRole::Explorer) {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (!user32) user32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        hookOpt(user32, "SetWindowRgn",
+                reinterpret_cast<void*>(SetWindowRgn_Hook),
+                reinterpret_cast<void**>(&SetWindowRgn_Orig));
+    }
+
+    return true;
+}
+
+}  // namespace vreg
+
+// ============================================================================
+// 10. Background Asset Provisioning Thread & Windhawk Lifecycle
+// ============================================================================
+
+static void AssetProvisionThread() {
+    try {
+        const std::wstring dir = StorageDir();
+        if (dir.empty()) return;
+        EnsureDir(dir);
+        const std::wstring dest = dir + L"\\" + kOobeFileName;
+
+        for (int attempt = 0; attempt < 3 && !g_shuttingDown.load(std::memory_order_acquire); ++attempt) {
+            if (VerifyCachedOobeFile(dest) || DownloadVerifiedOobeFile(dest)) {
+                if (LoadOobeResourceModule(dest)) {
+                    vreg::RefreshVirtualTable();
+                    NotifyOpenViews();
+                    if (g_role == ProcessRole::Explorer) {
+                        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+                    }
+                    Wh_Log(L"Loaded authentic Win7 SP1 oobefldr.dll resources (data-only)");
+                    return;
+                }
+            }
+            if (g_stopEvent && WaitForSingleObject(g_stopEvent, 4000) == WAIT_OBJECT_0) {
+                return;
+            }
+        }
+        Wh_Log(L"Could not acquire Win7 oobefldr.dll; using built-in Aero fallback visuals");
+    } catch (...) {
+        Wh_Log(L"AssetProvisionThread threw an exception");
+    }
+}
+
+}  // namespace
+
+BOOL Wh_ModInit() {
+    try {
+        Wh_Log(L"Initializing Windows Vista Welcome Center Restorer");
+        g_shuttingDown.store(false, std::memory_order_release);
+        g_role = DetectProcessRole();
+        LoadSettings();
+
+        vreg::CleanupStaleHives();
+
+        // Write embedded multi-size Welcome Center Control Panel icon immediately (no GDI+ or network)
+        EnsureAppIconFile();
+
+        // Vista banner, task icons, profile frame, and the Control Panel icon are embedded.
+        // No legacy oobefldr.dll download or executable legacy DirectUI code is required.
+        vreg::RefreshVirtualTable();
+        if (!vreg::InstallHooks()) {
+            vreg::Shutdown();
+            return FALSE;
+        }
+        return TRUE;
+    } catch (...) {
+        Wh_Log(L"Wh_ModInit threw an exception");
+        return FALSE;
+    }
+}
+
+void Wh_ModSettingsChanged() {
+    try {
+        LoadSettings();
+        vreg::RefreshVirtualTable();
+        NotifyOpenViews();
+        if (g_role == ProcessRole::Explorer) {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+        }
+    } catch (...) {
+        Wh_Log(L"Wh_ModSettingsChanged threw an exception");
+    }
+}
+
+void Wh_ModBeforeUninit() {
+    try {
+        g_shuttingDown.store(true, std::memory_order_release);
+        if (g_stopEvent) SetEvent(g_stopEvent);
+
+        std::vector<HWND> snapshot;
+        {
+            std::lock_guard<std::mutex> lk(g_viewsMutex);
+            snapshot = g_openViews;
+        }
+        for (HWND hwnd : snapshot) {
+            if (IsWindow(hwnd)) {
+                SendMessageTimeoutW(hwnd, WM_GS_CLOSE_FOR_UNINIT, 0, 0,
+                                    SMTO_ABORTIFHUNG | SMTO_NORMAL, 500, nullptr);
+            }
+        }
+    } catch (...) {
+    }
+}
+
+void Wh_ModUninit() {
+    try {
+        g_shuttingDown.store(true, std::memory_order_release);
+        if (g_stopEvent) SetEvent(g_stopEvent);
+        if (g_downloadThread && g_downloadThread->joinable()) {
+            g_downloadThread->join();
+        }
+        g_downloadThread.reset();
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
+
+        // Wait cleanly for any in-flight async task launcher thread before DLL teardown.
+        for (int waited = 0; waited < 200 && g_activeTaskThreads.load(std::memory_order_acquire) > 0; ++waited) {
+            Sleep(20);
+        }
+
+        vreg::Shutdown();
+
+        HMODULE hRes = g_hOobeRes.exchange(nullptr, std::memory_order_acq_rel);
+        if (hRes) FreeLibrary(hRes);
+
+        if (g_viewClassRegistered.exchange(false, std::memory_order_acq_rel)) {
+            UnregisterClassW(kViewClassName, GetModuleHandleW(nullptr));
+        }
+
+        ShutdownGdiplus();
+
+        if (!g_keepDownloadedFiles.load(std::memory_order_acquire)) {
+            const std::wstring dir = StorageDir();
+            if (!dir.empty()) {
+                DeleteFileW((dir + L"\\" + kOobeFileName).c_str());
+                DeleteFileW((dir + L"\\" + kAppIconFileName).c_str());
+                DeleteFileW((dir + L"\\" + kLegacyAppIconFileName).c_str());
+            }
+        }
+    } catch (...) {
+        Wh_Log(L"Wh_ModUninit threw an exception");
+    }
+}

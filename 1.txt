@@ -1,0 +1,857 @@
+enum class TaskKind : int {
+    ViewComputerDetails = 0,
+    TransferFiles,
+    AddUsers,
+    ConnectInternet,
+    WhatsNew,
+    Personalize,
+    RegisterWindows,
+    MediaCenter,
+    WindowsBasics,
+    EaseOfAccess,
+    BackupRestore,
+    VistaDemos,
+    ControlPanel,
+    WindowsLiveLearn,
+    WindowsLiveSearch,
+    WindowsLiveProtect,
+    Marketplace,
+    WindowsLiveConnect,
+    MoreProtection,
+    TechnicalSupport,
+};
+
+struct BulletSpec {
+    const wchar_t* text;
+    bool hasBullet;
+};
+
+struct TaskSpec {
+    TaskKind kind;
+    int sortPriority;
+    const wchar_t* name;
+    const wchar_t* destTitle;
+    const wchar_t* infoTip;
+    const wchar_t* startText;
+    const wchar_t* title;
+    const BulletSpec* bullets;
+    size_t bulletCount;
+    const char* embedPngB64;
+    const char* embedTilePngB64;
+};
+
+static const BulletSpec kBulletsTransfer[] = {
+    {L"User accounts", true}, {L"Files and folders", true},
+    {L"Program settings", true}, {L"Internet settings and favorites", true},
+    {L"E-mail settings, contacts, and messages", true},
+};
+static const BulletSpec kBulletsAddUsers[] = {
+    {L"Help secure and protect your computer", true},
+    {L"Customize settings for the time you spend on the computer", true},
+    {L"Set up Parental Controls", true},
+};
+static const BulletSpec kBulletsWhatsNew[] = {
+    {L"Search from within folders", true}, {L"Organize files in new ways", true},
+    {L"Keep devices in sync", true}, {L"Back up and encrypt files", true},
+    {L"Fax and scan documents", true}, {L"Start, join, and broadcast online meetings", true},
+    {L"View, edit, and organize pictures", true}, {L"Get mobile PC capabilities", true},
+    {L"Use improved networking features", true}, {L"Provide guidance with Parental Controls", true},
+};
+static const BulletSpec kBulletsPersonalize[] = {
+    {L"Change your desktop background", true}, {L"Change your screen saver", true},
+    {L"Add or change sounds", true}, {L"Change fonts", true},
+};
+static const BulletSpec kBulletsMediaCenter[] = {
+    {L"Watch, pause, and record television", true}, {L"Explore and listen to music", true},
+    {L"View, edit, and share your photos", true}, {L"Play DVDs and digital videos", true},
+};
+static const BulletSpec kBulletsWindowsBasics[] = {
+    {L"Use the mouse and keyboard", true}, {L"Work with files and programs", true},
+    {L"Use e-mail", true}, {L"Connect to and explore the Internet", true},
+    {L"Help keep your computer more secure", true}, {L"Work with digital pictures", true},
+};
+static const BulletSpec kBulletsVistaDemos[] = {
+    {L"Work with programs, files, and folders", true}, {L"Use e-mail and the Internet", true},
+    {L"Print documents", true}, {L"Help keep your computer more secure", true},
+    {L"Set up user accounts", true}, {L"Solve problems using Help", true},
+};
+static const BulletSpec kBulletsWindowsLive[] = {
+    {L"Find the information you're looking for, fast", true},
+    {L"Connect and share with friends and family", true},
+    {L"Protect your PC", true},
+};
+
+// Vista order: 13 "Get started with Windows" tasks and 7 Microsoft offers.
+static const TaskSpec kAllTaskSpecs[] = {
+    {TaskKind::ViewComputerDetails, 999, L"View computer details", L"View computer details",
+     L"View information about your computer and its hardware.", L"Show more details", L"View computer details",
+     nullptr, 0, kVistaIcon_view_computer_details, kVistaTileIcon_view_computer_details},
+    {TaskKind::TransferFiles, 998, L"Transfer files and settings", L"Windows Easy Transfer",
+     L"Transfer files and settings from one computer to another. You can transfer:",
+     L"Start Windows Easy Transfer", L"Windows Easy Transfer",
+     kBulletsTransfer, std::size(kBulletsTransfer), kVistaIcon_transfer_files, kVistaTileIcon_transfer_files},
+    {TaskKind::AddUsers, 997, L"Add new users", L"Add new users",
+     L"Each person using this computer can have a user account with personal settings. With user accounts you can:",
+     L"Add or remove user accounts", L"Add new users",
+     kBulletsAddUsers, std::size(kBulletsAddUsers), kVistaIcon_add_users, kVistaTileIcon_add_users},
+    {TaskKind::ConnectInternet, 996, L"Connect to the Internet", L"Connect to the Internet",
+     L"Follow the steps to set up an Internet connection. Have your Internet service provider (ISP) information ready before you start.",
+     L"Connect to the Internet", L"Connect to the Internet",
+     nullptr, 0, kVistaIcon_connect_internet, kVistaTileIcon_connect_internet},
+    {TaskKind::WhatsNew, 995, L"What's new in Windows Vista", L"What's new in Windows Vista Ultimate",
+     L"Discover the new features included with Windows Vista Ultimate.", L"See more new features",
+     L"What's new in Windows Vista Ultimate",
+     kBulletsWhatsNew, std::size(kBulletsWhatsNew), kVistaIcon_whats_new, kVistaTileIcon_whats_new},
+    {TaskKind::Personalize, 994, L"Personalize Windows", L"Personalize Windows",
+     L"Customize Windows to make your computer look and sound the way you want.",
+     L"Personalize Windows", L"Personalize Windows",
+     kBulletsPersonalize, std::size(kBulletsPersonalize), kVistaIcon_personalize, kVistaTileIcon_personalize},
+    {TaskKind::RegisterWindows, 993, L"Register Windows online", L"Register Windows",
+     L"Register online to get the most out of Windows Vista Ultimate.",
+     L"Register Windows online", L"Register Windows",
+     nullptr, 0, kVistaIcon_register_windows, kVistaTileIcon_register_windows},
+    {TaskKind::MediaCenter, 992, L"Windows Media Center", L"Set up Windows Media Center",
+     L"With Windows Media Center you can:", L"Set up Windows Media Center", L"Set up Windows Media Center",
+     kBulletsMediaCenter, std::size(kBulletsMediaCenter), kVistaIcon_media_center, kVistaTileIcon_media_center},
+    {TaskKind::WindowsBasics, 991, L"Windows Basics", L"Windows Basics",
+     L"Learn how to use common Windows features:", L"Learn more about Windows", L"Windows Basics",
+     kBulletsWindowsBasics, std::size(kBulletsWindowsBasics), kVistaIcon_windows_basics, kVistaTileIcon_windows_basics},
+    {TaskKind::EaseOfAccess, 990, L"Ease of Access Center", L"Ease of Access Center",
+     L"Make your computer easier to see, hear, and use. Adjust the visual display, use an input device, and get recommendations for settings.",
+     L"Make your computer easier to use", L"Ease of Access Center",
+     nullptr, 0, kVistaIcon_ease_of_access, kVistaTileIcon_ease_of_access},
+    {TaskKind::BackupRestore, 989, L"Back Up and Restore Center", L"Back Up and Restore Center",
+     L"Automatically save copies of your photos, music, and other files. You can also create a complete backup of your computer.",
+     L"Back up your files", L"Back Up and Restore Center",
+     nullptr, 0, kVistaIcon_backup_restore, kVistaTileIcon_backup_restore},
+    {TaskKind::VistaDemos, 988, L"Windows Vista Demos", L"Windows Vista Demos",
+     L"Watch video demos to learn how to:", L"Watch demos", L"Windows Vista Demos",
+     kBulletsVistaDemos, std::size(kBulletsVistaDemos), kVistaIcon_vista_demos, kVistaTileIcon_vista_demos},
+    {TaskKind::ControlPanel, 987, L"Control Panel", L"Control Panel",
+     L"Use Control Panel to change your computer's settings. To find what you're looking for, use the Search box or click the links under each category.",
+     L"Open Control Panel", L"Control Panel",
+     nullptr, 0, kVistaIcon_control_panel, kVistaTileIcon_control_panel},
+
+    {TaskKind::WindowsLiveLearn, 986, L"Go online to learn about Windows Live", L"Windows Live",
+     L"Windows Live is a set of online services that brings your online world together. Go online to learn more about these products and services.",
+     L"Learn more online", L"Windows Live",
+     kBulletsWindowsLive, std::size(kBulletsWindowsLive), kVistaIcon_live_learn, kVistaTileIcon_live_learn},
+    {TaskKind::WindowsLiveSearch, 985, L"Go online to find it fast with Windows Live", L"Find it fast with Windows Live",
+     L"Search your way. Find images quickly and get detailed maps, directions, and local business listings.",
+     L"Learn more online", L"Find it fast with Windows Live",
+     nullptr, 0, kVistaIcon_live_search, kVistaTileIcon_live_search},
+    {TaskKind::WindowsLiveProtect, 984, L"Go online to help protect your PC with Windows Live", L"Help protect your PC with Windows Live",
+     L"Help protect your PC and keep it running smoothly with products and services from Windows Live.",
+     L"Learn more online", L"Help protect your PC with Windows Live",
+     nullptr, 0, kVistaIcon_live_protect, kVistaTileIcon_live_protect},
+    {TaskKind::Marketplace, 983, L"Go online to Windows Marketplace", L"Windows Marketplace",
+     L"Browse software and hardware, read reviews, and find products for your computer.",
+     L"Go online to Windows Marketplace", L"Windows Marketplace",
+     nullptr, 0, kVistaIcon_marketplace, kVistaTileIcon_marketplace},
+    {TaskKind::WindowsLiveConnect, 982, L"Go online to connect and share with Windows Live", L"Connect and share with Windows Live",
+     L"Connect with friends and family, share photos, and use e-mail with Windows Live.",
+     L"Learn more online", L"Connect and share with Windows Live",
+     nullptr, 0, kVistaIcon_live_connect, kVistaTileIcon_live_connect},
+    {TaskKind::MoreProtection, 981, L"Go online to find more ways to help protect your PC", L"Find more ways to help protect your PC",
+     L"Go online to learn about security products and ways to protect your computer.",
+     L"Learn more online", L"Find more ways to help protect your PC",
+     nullptr, 0, kVistaIcon_more_protection, kVistaTileIcon_more_protection},
+    {TaskKind::TechnicalSupport, 980, L"Sign up online for technical support", L"Microsoft technical support",
+     L"Choose from technical support options and connect with Microsoft support resources.",
+     L"Sign up online", L"Microsoft technical support",
+     nullptr, 0, kVistaIcon_technical_support, kVistaTileIcon_technical_support},
+};
+
+// Official Windows Control Panel shell::: and Control Panel parsing names
+static constexpr wchar_t kShellSystem[]            = L"shell:::{BB06C0E4-D293-4F75-8A90-CB05B6477EEE}";
+static constexpr wchar_t kShellPersonalization[]   = L"shell:::{ED834ED6-4B5A-4BFE-8F11-A626DCB6A921}";
+static constexpr wchar_t kShellBackupAndRestore[]  = L"shell:::{B98A2BEA-7D42-4558-8BD1-832F41BAC6FD}";
+static constexpr wchar_t kShellHomeGroup[]         = L"shell:::{67CA7650-96E6-4FDD-BB43-A8E774F73A57}";
+static constexpr wchar_t kShellNetworkSharing[]    = L"shell:::{8E908FC9-BECC-40F6-915B-F4CA0E70D03D}";
+static constexpr wchar_t kShellActionCenter[]      = L"shell:::{BB64F8A7-BEE7-4E1A-AB8D-7D8273F7FDB6}";
+static constexpr wchar_t kShellUserAccounts[]      = L"shell:::{60632754-C523-4B62-B45C-4172DA012619}";
+static constexpr wchar_t kShellEaseOfAccess[]      = L"shell:::{D555645E-D4F8-4C29-A827-D93C859C4F2A}";
+static constexpr wchar_t kShellDisplay[]           = L"shell:::{C555438B-3C23-4769-A71F-B6D3D9B6053A}";
+
+static constexpr wchar_t kCpPathPersonalization[]  = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{ED834ED6-4B5A-4BFE-8F11-A626DCB6A921}";
+static constexpr wchar_t kCpPathBackupAndRestore[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{B98A2BEA-7D42-4558-8BD1-832F41BAC6FD}";
+static constexpr wchar_t kCpPathHomeGroup[]        = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{67CA7650-96E6-4FDD-BB43-A8E774F73A57}";
+static constexpr wchar_t kCpPathNetworkSharing[]   = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{8E908FC9-BECC-40F6-915B-F4CA0E70D03D}";
+static constexpr wchar_t kCpPathActionCenter[]     = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{BB64F8A7-BEE7-4E1A-AB8D-7D8273F7FDB6}";
+static constexpr wchar_t kCpPathUserAccounts[]     = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{60632754-C523-4B62-B45C-4172DA012619}";
+static constexpr wchar_t kCpPathDisplay[]          = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{C555438B-3C23-4769-A71F-B6D3D9B6053A}";
+
+static bool FileExistsExpanded(const wchar_t* envPath) {
+    if (!envPath || !*envPath) return false;
+    wchar_t expanded[MAX_PATH]{};
+    if (ExpandEnvironmentStringsW(envPath, expanded, ARRAYSIZE(expanded)) == 0) return false;
+    const DWORD attr = GetFileAttributesW(expanded);
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static bool LaunchShellTarget(HWND /*hwnd*/, const wchar_t* file, const wchar_t* params, bool noUi = false) {
+    if (!file || !*file) return false;
+    wchar_t expFile[MAX_PATH]{};
+    const wchar_t* useFile = file;
+    if (wcschr(file, L'%') && ExpandEnvironmentStringsW(file, expFile, ARRAYSIZE(expFile)) > 0) {
+        useFile = expFile;
+    }
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = noUi ? SEE_MASK_FLAG_NO_UI : 0u;
+    // Always pass hwnd = nullptr so launched targets open independently in a new
+    // window / browser tab and never reuse or navigate the Getting Started window.
+    sei.hwnd = nullptr;
+    sei.lpVerb = L"open";
+    sei.lpFile = useFile;
+    sei.lpParameters = params;
+    sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) != FALSE;
+}
+
+static bool ParseNonFilesystemPidl(const wchar_t* parsingName, PIDLIST_ABSOLUTE* outPidl) {
+    if (outPidl) *outPidl = nullptr;
+    if (!parsingName || !*parsingName) return false;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(SHParseDisplayName(parsingName, nullptr, &pidl, 0, nullptr)) || !pidl) {
+        return false;
+    }
+    wchar_t fs[MAX_PATH]{};
+    if (SHGetPathFromIDListW(pidl, fs) && fs[0] != L'\0') {
+        CoTaskMemFree(pidl);
+        return false;
+    }
+    if (outPidl) {
+        *outPidl = pidl;
+    } else {
+        CoTaskMemFree(pidl);
+    }
+    return true;
+}
+
+// Launch a shell::: CLSID parsing name via its PIDL (SEE_MASK_IDLIST) detached from
+// Getting Started's window so it opens cleanly without "Incorrect parameter".
+static bool LaunchShellParsingName(HWND /*hwnd*/, const wchar_t* parsingName, bool noUi = false) {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (!ParseNonFilesystemPidl(parsingName, &pidl) || !pidl) return false;
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_IDLIST | (noUi ? SEE_MASK_FLAG_NO_UI : 0u);
+    sei.hwnd = nullptr;
+    sei.lpVerb = L"open";
+    sei.lpIDList = pidl;
+    sei.nShow = SW_SHOWNORMAL;
+    const BOOL ok = ShellExecuteExW(&sei);
+    CoTaskMemFree(pidl);
+    return ok != FALSE;
+}
+
+// Opens a Control Panel shell folder in a guaranteed NEW window (matching Windows Vista
+// Getting Started where every task opens independently rather than navigating in-place).
+// Must be called from our dedicated STA background worker thread so Explorer's UI thread
+// is never blocked or re-entered, and without spawning transient child explorer.exe processes.
+static bool LaunchControlPanelNewWindow(const wchar_t* cpPath,
+                                        const wchar_t* shellUri,
+                                        const wchar_t* canonicalName,
+                                        bool noUi = false) {
+    if (cpPath && *cpPath && LaunchShellParsingName(nullptr, cpPath, true)) {
+        Wh_Log(L"Launched classic Control Panel via PIDL: %s", cpPath);
+        return true;
+    }
+    if (shellUri && *shellUri &&
+        LaunchShellParsingName(nullptr, shellUri, noUi || canonicalName != nullptr)) {
+        Wh_Log(L"Launched classic Control Panel via shell URI: %s", shellUri);
+        return true;
+    }
+    if (canonicalName && *canonicalName) {
+        const std::wstring params = std::wstring(L"/name ") + canonicalName;
+        if (LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", params.c_str(), noUi)) {
+            Wh_Log(L"Launched classic Control Panel via control.exe /name %s", canonicalName);
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::wstring GetPathBaseNameLower(const std::wstring& path) {
+    if (path.empty()) return {};
+    const size_t slash = path.find_last_of(L"\\/");
+    return LowerStr((slash != std::wstring::npos) ? path.substr(slash + 1) : path);
+}
+
+static bool QueryPathFileVersion(const wchar_t* path, WORD& major, WORD& minor, WORD& build) {
+    major = minor = build = 0;
+    if (!path || !*path) return false;
+
+    using GetFileVersionInfoSizeW_t = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+    using GetFileVersionInfoW_t = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    using VerQueryValueW_t = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+
+    HMODULE hVer = GetModuleHandleW(L"version.dll");
+    if (!hVer) hVer = LoadLibraryW(L"version.dll");
+    if (!hVer) return false;
+
+    auto pGetSize = reinterpret_cast<GetFileVersionInfoSizeW_t>(
+        reinterpret_cast<void*>(GetProcAddress(hVer, "GetFileVersionInfoSizeW")));
+    auto pGetInfo = reinterpret_cast<GetFileVersionInfoW_t>(
+        reinterpret_cast<void*>(GetProcAddress(hVer, "GetFileVersionInfoW")));
+    auto pQuery = reinterpret_cast<VerQueryValueW_t>(
+        reinterpret_cast<void*>(GetProcAddress(hVer, "VerQueryValueW")));
+    if (!pGetSize || !pGetInfo || !pQuery) return false;
+
+    DWORD dummy = 0;
+    const DWORD sz = pGetSize(path, &dummy);
+    if (sz == 0 || sz > 2u * 1024u * 1024u) return false;
+
+    std::vector<BYTE> buf(sz);
+    if (!pGetInfo(path, 0, sz, buf.data())) return false;
+
+    VS_FIXEDFILEINFO* ffi = nullptr;
+    UINT ffiLen = 0;
+    if (!pQuery(buf.data(), L"\\", reinterpret_cast<LPVOID*>(&ffi), &ffiLen) ||
+        !ffi || ffiLen < sizeof(VS_FIXEDFILEINFO)) {
+        return false;
+    }
+
+    major = HIWORD(ffi->dwFileVersionMS);
+    minor = LOWORD(ffi->dwFileVersionMS);
+    build = HIWORD(ffi->dwFileVersionLS);
+    return true;
+}
+
+static bool IsControlPanelNameSpaceRegistered(const wchar_t* clsidStr) {
+    if (!clsidStr || !*clsidStr) return false;
+    const std::wstring subKey =
+        std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace\\") +
+        clsidStr;
+    HKEY hk = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subKey.c_str(), 0, KEY_READ, &hk) == ERROR_SUCCESS && hk) {
+        RegCloseKey(hk);
+        return true;
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, KEY_READ, &hk) == ERROR_SUCCESS && hk) {
+        RegCloseKey(hk);
+        return true;
+    }
+    return false;
+}
+
+static bool ReadClsidSubkeyDefaultString(const wchar_t* clsidStr, const wchar_t* subPath,
+                                         std::wstring& outVal) {
+    outVal.clear();
+    if (!clsidStr || !*clsidStr || !subPath || !*subPath) return false;
+    const std::wstring rel = std::wstring(L"CLSID\\") + clsidStr + L"\\" + subPath;
+    const struct {
+        HKEY root;
+        std::wstring path;
+    } candidates[] = {
+        {HKEY_CLASSES_ROOT, rel},
+        {HKEY_CURRENT_USER, L"Software\\Classes\\" + rel},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\" + rel},
+    };
+    for (const auto& c : candidates) {
+        HKEY hk = nullptr;
+        if (RegOpenKeyExW(c.root, c.path.c_str(), 0, KEY_READ, &hk) != ERROR_SUCCESS || !hk) {
+            continue;
+        }
+        DWORD type = 0;
+        DWORD cb = 0;
+        bool ok = false;
+        if (RegQueryValueExW(hk, nullptr, nullptr, &type, nullptr, &cb) == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ) && cb >= sizeof(wchar_t) && cb <= 8192u) {
+            std::wstring raw((cb + sizeof(wchar_t) - 1u) / sizeof(wchar_t), L'\0');
+            if (RegQueryValueExW(hk, nullptr, nullptr, &type,
+                                 reinterpret_cast<LPBYTE>(raw.data()), &cb) == ERROR_SUCCESS) {
+                while (!raw.empty() && raw.back() == L'\0') raw.pop_back();
+                if (!raw.empty()) {
+                    outVal = std::move(raw);
+                    ok = true;
+                }
+            }
+        }
+        RegCloseKey(hk);
+        if (ok) return true;
+    }
+    return false;
+}
+
+static std::wstring ResolveExistingDllPath(const std::wstring& rawPath) {
+    if (rawPath.empty()) return {};
+    std::wstring trimmed = rawPath;
+    while (!trimmed.empty() && (trimmed.front() == L' ' || trimmed.front() == L'"')) {
+        trimmed.erase(trimmed.begin());
+    }
+    while (!trimmed.empty() && (trimmed.back() == L' ' || trimmed.back() == L'"')) {
+        trimmed.pop_back();
+    }
+    if (trimmed.empty()) return {};
+
+    wchar_t expanded[MAX_PATH]{};
+    const wchar_t* usePath = trimmed.c_str();
+    if (wcschr(usePath, L'%') && ExpandEnvironmentStringsW(usePath, expanded, ARRAYSIZE(expanded)) > 0) {
+        usePath = expanded;
+    }
+
+    auto existsFile = [](const wchar_t* p) -> bool {
+        const DWORD attr = GetFileAttributesW(p);
+        return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    };
+
+    if (existsFile(usePath)) return usePath;
+
+    if (!wcschr(usePath, L'\\') && !wcschr(usePath, L'/')) {
+        wchar_t sysDir[MAX_PATH]{};
+        const UINT n = GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
+        if (n > 0 && n < ARRAYSIZE(sysDir)) {
+            std::wstring candidate = std::wstring(sysDir, n) + L"\\" + usePath;
+            if (existsFile(candidate.c_str())) return candidate;
+        }
+    }
+    return {};
+}
+
+static bool HasWorkingHomeGroupModule() {
+    wchar_t expanded[MAX_PATH]{};
+    if (ExpandEnvironmentStringsW(L"%SystemRoot%\\System32\\hgcpl.dll", expanded, ARRAYSIZE(expanded)) > 0) {
+        const DWORD attr = GetFileAttributesW(expanded);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            WORD maj = 0, min = 0, bld = 0;
+            if (!QueryPathFileVersion(expanded, maj, min, bld) ||
+                maj < 10 || (maj == 10 && bld < 17134)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Pure registry + file-version check for whether a classic Control Panel shell folder CLSID
+// is genuinely available. Deliberately avoids in-process CoCreateInstance / SHBindToObject /
+// CreateViewObject on foreign Control Panel folders (which can crash explorer.exe when invoked
+// without a browser site on Windows 10/11 or Classic 7 DLLs). Also sees virtual registry hooks
+// installed by companion Windhawk Control Panel restorer mods.
+static bool IsClassicAppletAvailable(const wchar_t* clsidStr,
+                                     const wchar_t* guttedSystemDll,
+                                     WORD minRemovedMajor, WORD minRemovedBuild) {
+    if (!clsidStr || !*clsidStr) return false;
+
+    std::wstring rawDll;
+    if (!ReadClsidSubkeyDefaultString(clsidStr, L"InProcServer32", rawDll)) {
+        // Allow shell-command-only Control Panel entries registered with Shell\Open\command
+        std::wstring openCmd;
+        return ReadClsidSubkeyDefaultString(clsidStr, L"Shell\\Open\\command", openCmd);
+    }
+
+    const std::wstring resolvedDll = ResolveExistingDllPath(rawDll);
+    if (resolvedDll.empty()) {
+        Wh_Log(L"Classic applet %s InProcServer32 DLL not found (%s); falling back",
+               clsidStr, rawDll.c_str());
+        return false;
+    }
+
+    if (guttedSystemDll && *guttedSystemDll) {
+        const std::wstring modName = GetPathBaseNameLower(resolvedDll);
+        if (modName == guttedSystemDll) {
+            WORD maj = 0, min = 0, bld = 0;
+            if (QueryPathFileVersion(resolvedDll.c_str(), maj, min, bld) &&
+                (maj > minRemovedMajor || (maj == minRemovedMajor && bld >= minRemovedBuild))) {
+                Wh_Log(L"Classic applet %s is backed by gutted %s (%u.%u.%u); falling back to Settings",
+                       clsidStr, modName.c_str(), maj, min, bld);
+                return false;
+            }
+        } else if (modName == L"shell32.dll" && !IsControlPanelNameSpaceRegistered(clsidStr)) {
+            Wh_Log(L"Classic applet %s is an unregistered shell32 stub; falling back to Settings",
+                   clsidStr);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool LaunchSettingsFallback(const wchar_t* primaryUri,
+                                   const wchar_t* secondaryUri = nullptr) {
+    const auto mode = static_cast<SettingsFallbackMode>(
+        g_settingsFallback.load(std::memory_order_acquire));
+    if (mode == SettingsFallbackMode::ClassicOnly) return false;
+    if (primaryUri && LaunchShellTarget(nullptr, primaryUri, nullptr, secondaryUri != nullptr)) {
+        Wh_Log(L"Opened Windows Settings fallback: %s", primaryUri);
+        return true;
+    }
+    if (secondaryUri && LaunchShellTarget(nullptr, secondaryUri, nullptr, false)) {
+        Wh_Log(L"Opened Windows Settings secondary fallback: %s", secondaryUri);
+        return true;
+    }
+    return false;
+}
+
+static void ExecuteTaskWorker(TaskKind kind) {
+    Wh_Log(L"Executing Welcome Center task %d", static_cast<int>(kind));
+    switch (kind) {
+        case TaskKind::ViewComputerDetails:
+            // Fallback when the System namespace item cannot be browsed in-place.
+            // Do not open the generic Control Panel as a substitute.
+            if (!LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", L"/name Microsoft.System", true))
+                LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\sysdm.cpl", nullptr);
+            break;
+        case TaskKind::TransferFiles:
+            if (!FileExistsExpanded(L"%SystemRoot%\\System32\\migwiz\\migwiz.exe") ||
+                !LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\migwiz\\migwiz.exe", nullptr)) {
+                LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", L"/name Microsoft.BackupAndRestoreCenter");
+            }
+            break;
+        case TaskKind::AddUsers:
+            if (!LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", L"/name Microsoft.UserAccounts"))
+                LaunchSettingsFallback(L"ms-settings:otherusers", L"ms-settings:yourinfo");
+            break;
+        case TaskKind::ConnectInternet:
+            if (!LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", L"/name Microsoft.NetworkAndSharingCenter"))
+                LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\ncpa.cpl", nullptr);
+            break;
+        case TaskKind::WhatsNew:
+            LaunchShellTarget(nullptr, L"https://support.microsoft.com/windows", nullptr);
+            break;
+        case TaskKind::Personalize:
+            if (!LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", L"/name Microsoft.Personalization"))
+                LaunchSettingsFallback(L"ms-settings:personalization", L"ms-settings:themes");
+            break;
+        case TaskKind::RegisterWindows:
+            LaunchShellTarget(nullptr, L"https://account.microsoft.com/", nullptr);
+            break;
+        case TaskKind::MediaCenter:
+            if (!FileExistsExpanded(L"%SystemRoot%\\ehome\\ehome.exe") ||
+                !LaunchShellTarget(nullptr, L"%SystemRoot%\\ehome\\ehome.exe", nullptr)) {
+                LaunchShellTarget(nullptr, L"https://support.microsoft.com/windows", nullptr);
+            }
+            break;
+        case TaskKind::WindowsBasics:
+        case TaskKind::VistaDemos:
+            LaunchShellTarget(nullptr, L"https://support.microsoft.com/windows", nullptr);
+            break;
+        case TaskKind::EaseOfAccess:
+            if (!LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", L"/name Microsoft.EaseOfAccessCenter"))
+                LaunchSettingsFallback(L"ms-settings:easeofaccess", L"ms-settings:easeofaccess-display");
+            break;
+        case TaskKind::BackupRestore:
+            if (!LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\sdclt.exe", nullptr))
+                LaunchSettingsFallback(L"ms-settings:backup", L"ms-settings:sync");
+            break;
+        case TaskKind::ControlPanel:
+            LaunchShellTarget(nullptr, L"%SystemRoot%\\System32\\control.exe", nullptr);
+            break;
+        case TaskKind::WindowsLiveLearn:
+            LaunchShellTarget(nullptr, L"https://www.microsoft.com/", nullptr);
+            break;
+        case TaskKind::WindowsLiveSearch:
+            LaunchShellTarget(nullptr, L"https://www.bing.com/", nullptr);
+            break;
+        case TaskKind::WindowsLiveProtect:
+        case TaskKind::MoreProtection:
+            LaunchShellTarget(nullptr, L"https://www.microsoft.com/security", nullptr);
+            break;
+        case TaskKind::Marketplace:
+            LaunchShellTarget(nullptr, L"https://apps.microsoft.com/", nullptr);
+            break;
+        case TaskKind::WindowsLiveConnect:
+            LaunchShellTarget(nullptr, L"https://www.microsoft.com/", nullptr);
+            break;
+        case TaskKind::TechnicalSupport:
+            LaunchShellTarget(nullptr, L"https://support.microsoft.com/contactus", nullptr);
+            break;
+    }
+}
+
+
+static constexpr intptr_t kAsyncActionHelp = -1;
+
+static DWORD WINAPI TaskDispatchThreadProc(LPVOID lpParam) {
+    const intptr_t action = reinterpret_cast<intptr_t>(lpParam);
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    try {
+        if (!g_shuttingDown.load(std::memory_order_acquire)) {
+            if (action == kAsyncActionHelp) {
+                LaunchShellTarget(nullptr, L"https://support.microsoft.com/windows", nullptr);
+            } else {
+                ExecuteTaskWorker(static_cast<TaskKind>(action));
+            }
+        }
+    } catch (...) {
+        Wh_Log(L"TaskDispatchThreadProc threw an exception for action %lld",
+               static_cast<long long>(action));
+    }
+    if (SUCCEEDED(hrCo)) {
+        CoUninitialize();
+    }
+    g_activeTaskThreads.fetch_sub(1, std::memory_order_acq_rel);
+    return 0;
+}
+
+static void DispatchAsyncAction(intptr_t action) {
+    if (g_shuttingDown.load(std::memory_order_acquire)) return;
+    g_activeTaskThreads.fetch_add(1, std::memory_order_acq_rel);
+    HANDLE hThread = CreateThread(nullptr, 0, TaskDispatchThreadProc,
+                                  reinterpret_cast<LPVOID>(action), 0, nullptr);
+    if (hThread) {
+        CloseHandle(hThread);
+    } else {
+        g_activeTaskThreads.fetch_sub(1, std::memory_order_acq_rel);
+        Wh_Log(L"CreateThread failed for Getting Started action %lld (err=%lu)",
+               static_cast<long long>(action), GetLastError());
+    }
+}
+
+static void DispatchTaskAsync(TaskKind kind) {
+    DispatchAsyncAction(static_cast<intptr_t>(kind));
+}
+
+static void DispatchHelpAsync() {
+    DispatchAsyncAction(kAsyncActionHelp);
+}
+
+static HRESULT GetGettingStartedPaneState(REFEXPLORERPANE ep, EXPLORERPANESTATE* peps) {
+    if (!peps) return E_POINTER;
+    // Force off NavPane, Command Bar (Organize/View/Commands), Details/Preview/Status/Ribbon panes.
+    // Leave EP_QueryPane / EP_AdvQueryPane as EPS_DONTCARE (matching Win7 oobefldr.dll) so
+    // Control Panel's search box keeps working normally when opened from Start Menu or Control Panel.
+    if (IsEqualGUID(ep, kEpNavPane) || IsEqualGUID(ep, kEpCommands) ||
+        IsEqualGUID(ep, kEpCommandsOrganize) || IsEqualGUID(ep, kEpCommandsView) ||
+        IsEqualGUID(ep, kEpDetailsPane) || IsEqualGUID(ep, kEpPreviewPane) ||
+        IsEqualGUID(ep, kEpStatusBar) || IsEqualGUID(ep, kEpRibbon)) {
+        *peps = EPS_FORCE | EPS_DEFAULT_OFF;
+        return S_OK;
+    }
+    *peps = EPS_DONTCARE;
+    return S_OK;
+}
+
+// ============================================================================
+// 7. Undocumented Shell Frame Layout Interfaces (IFrameLayoutDefinition &
+//    ILayoutType — verified directly from Windows Vista SP1 oobefldr.dll)
+// ============================================================================
+
+struct ILayoutType : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetLayoutType(DWORD* pType) = 0;
+};
+
+struct IGsFolderType : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetFolderType(GUID* pftid) = 0;
+};
+
+struct IFrameLayoutDefinition : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetLayoutDefinition(IUnknown** ppunk) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPossibleRedirectTarget(
+        REFCLSID rclsid, int* piRedirect, PIDLIST_ABSOLUTE* ppidl) = 0;
+};
+
+// Minimal FolderLayout matching Windows Vista SP1 oobefldr.dll UIFILE/2 verbatim structure:
+// omits <CommandModule>, <FolderBandModule>, <ProperTreeModule>, and <PreviewPane> so
+// only <ViewHost id="atom(clientviewhost)"/> occupies the Control Panel client area.
+static constexpr wchar_t kCleanFolderLayoutXml[] =
+    L"<duixml>\r\n"
+    L"<Element resid=\"FolderLayout\" layout=\"borderlayout()\" sheet=\"GettingStartedLayoutStyle\">\r\n"
+    L"<Element id=\"atom(ViewHostContainer)\" layoutpos=\"Client\" sheet=\"genericlayoutstyle\" layout=\"filllayout()\">\r\n"
+    L"<ViewHost id=\"atom(clientviewhost)\" layout=\"borderlayout()\">\r\n"
+    L"</ViewHost>\r\n"
+    L"</Element>\r\n"
+    L"</Element>\r\n"
+    L"<stylesheets>\r\n"
+    L"<style resid=\"GettingStartedLayoutStyle\">\r\n"
+    L"<element font=\"gtf(TEXTSTYLE, 4, 0)\"/>\r\n"
+    L"</style>\r\n"
+    L"</stylesheets>\r\n"
+    L"</duixml>";
+
+static IStream* CreateUtf16MemoryStream(const wchar_t* text) {
+    if (!text) return nullptr;
+    const size_t bytes = (std::wcslen(text) + 1u) * sizeof(wchar_t);
+
+    // Prefer shlwapi!SHCreateMemStream (exact function called by Win7 oobefldr.dll)
+    using SHCreateMemStream_t = IStream*(WINAPI*)(const BYTE*, UINT);
+    static SHCreateMemStream_t pCreateMemStream = []() -> SHCreateMemStream_t {
+        HMODULE h = GetModuleHandleW(L"shlwapi.dll");
+        if (!h) h = LoadLibraryW(L"shlwapi.dll");
+        return h ? reinterpret_cast<SHCreateMemStream_t>(
+                       reinterpret_cast<void*>(GetProcAddress(h, "SHCreateMemStream")))
+                 : nullptr;
+    }();
+    if (pCreateMemStream) {
+        IStream* s = pCreateMemStream(reinterpret_cast<const BYTE*>(text),
+                                      static_cast<UINT>(bytes));
+        if (s) return s;
+    }
+
+    // Standard OLE32 fallback
+    IStream* mem = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &mem)) || !mem) return nullptr;
+    ULONG written = 0;
+    if (FAILED(mem->Write(text, static_cast<ULONG>(bytes), &written)) || written != bytes) {
+        mem->Release();
+        return nullptr;
+    }
+    ULARGE_INTEGER uli{};
+    uli.QuadPart = bytes;
+    mem->SetSize(uli);
+    LARGE_INTEGER zero{};
+    mem->Seek(zero, STREAM_SEEK_SET, nullptr);
+    return mem;
+}
+
+class CStreamWithLayoutType final : public IStream, public ILayoutType {
+    std::atomic<ULONG> m_ref{1};
+    IStream* m_inner = nullptr;
+    DWORD m_layoutType = 0x0Cu;  // Exact layoutType returned by Win7 oobefldr.dll (12)
+
+public:
+    explicit CStreamWithLayoutType(IStream* inner, DWORD layoutType = 0x0Cu)
+        : m_inner(inner), m_layoutType(layoutType) {
+        if (m_inner) m_inner->AddRef();
+    }
+    ~CStreamWithLayoutType() {
+        if (m_inner) m_inner->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualGUID(riid, kIidUnknown) || IsEqualGUID(riid, kIidSequentialStream) ||
+            IsEqualGUID(riid, kIidStream)) {
+            *ppv = static_cast<IStream*>(this);
+        } else if (IsEqualGUID(riid, kIidLayoutType)) {
+            *ppv = static_cast<ILayoutType*>(this);
+        } else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (n == 0) delete this;
+        return n;
+    }
+
+    // ISequentialStream / IStream
+    HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override {
+        return m_inner ? m_inner->Read(pv, cb, pcbRead) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void* pv, ULONG cb, ULONG* pcbWritten) override {
+        return m_inner ? m_inner->Write(pv, cb, pcbWritten) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER* plibNewPosition) override {
+        return m_inner ? m_inner->Seek(dlibMove, dwOrigin, plibNewPosition) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER libNewSize) override {
+        return m_inner ? m_inner->SetSize(libNewSize) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream* pstm, ULARGE_INTEGER cb, ULARGE_INTEGER* pcbRead, ULARGE_INTEGER* pcbWritten) override {
+        return m_inner ? m_inner->CopyTo(pstm, cb, pcbRead, pcbWritten) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD grfCommitFlags) override {
+        return m_inner ? m_inner->Commit(grfCommitFlags) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE Revert() override {
+        return m_inner ? m_inner->Revert() : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType) override {
+        return m_inner ? m_inner->LockRegion(libOffset, cb, dwLockType) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType) override {
+        return m_inner ? m_inner->UnlockRegion(libOffset, cb, dwLockType) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* pstatstg, DWORD grfStatFlag) override {
+        return m_inner ? m_inner->Stat(pstatstg, grfStatFlag) : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream** ppstm) override {
+        if (!ppstm) return E_POINTER;
+        *ppstm = nullptr;
+        if (!m_inner) return E_FAIL;
+        IStream* cloned = nullptr;
+        const HRESULT hr = m_inner->Clone(&cloned);
+        if (FAILED(hr) || !cloned) return hr;
+        auto* wrap = new (std::nothrow) CStreamWithLayoutType(cloned, m_layoutType);
+        cloned->Release();
+        if (!wrap) return E_OUTOFMEMORY;
+        *ppstm = static_cast<IStream*>(wrap);
+        return S_OK;
+    }
+
+    // ILayoutType
+    HRESULT STDMETHODCALLTYPE GetLayoutType(DWORD* pType) override {
+        if (!pType) return E_POINTER;
+        *pType = m_layoutType;
+        return S_OK;
+    }
+};
+
+static HRESULT CreateGettingStartedLayoutDefinition(IUnknown** ppunk) {
+    if (!ppunk) return E_POINTER;
+    *ppunk = nullptr;
+    IStream* raw = CreateUtf16MemoryStream(kCleanFolderLayoutXml);
+    if (!raw) return E_OUTOFMEMORY;
+    auto* obj = new (std::nothrow) CStreamWithLayoutType(raw, 0x0Cu);
+    raw->Release();
+    if (!obj) return E_OUTOFMEMORY;
+    const HRESULT hr = obj->QueryInterface(kIidUnknown, reinterpret_cast<void**>(ppunk));
+    obj->Release();
+    return hr;
+}
+
+// ============================================================================
+// 8. Native Win32 Control Panel View (IShellView + IFolderView + IPersistIDList
+//    + Exact Win7 UIFILE/2 & UIFILE/3 Proportions + Ultra-Fluid 120Hz Animations)
+// ============================================================================
+
+struct TaskItem {
+    const TaskSpec* spec = nullptr;
+    std::wstring name;
+    std::wstring destTitle;
+    std::wstring infoTip;
+    std::wstring startText;
+    std::wstring title;
+    std::vector<std::pair<std::wstring, bool>> bullets;
+    std::unique_ptr<Gdiplus::Bitmap> iconBmp;
+    std::unique_ptr<Gdiplus::Bitmap> tileIconBmp;
+    RECT tileRect{};
+};
+
+struct HeroLayer {
+    HDC dc = nullptr;
+    HBITMAP hbm = nullptr;
+    HGDIOBJ oldBm = nullptr;
+    int w = 0;
+    int h = 0;
+
+    void Reset() {
+        if (dc) {
+            if (oldBm) SelectObject(dc, oldBm);
+            DeleteDC(dc);
+            dc = nullptr;
+            oldBm = nullptr;
+        }
+        if (hbm) {
+            DeleteObject(hbm);
+            hbm = nullptr;
+        }
+        w = 0;
+        h = 0;
+    }
+
+    bool Ensure(HDC refDc, int width, int height) {
+        if (width <= 0 || height <= 0) return false;
+        if (dc && hbm && w == width && h == height) return true;
+        Reset();
+        dc = CreateCompatibleDC(refDc);
+        if (!dc) return false;
+        hbm = CreateCompatibleBitmap(refDc, width, height);
+        if (!hbm) {
+            DeleteDC(dc);
+            dc = nullptr;
+            return false;
+        }
+        oldBm = SelectObject(dc, hbm);
+        w = width;
+        h = height;
+        return true;
+    }
+};
